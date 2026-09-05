@@ -39,7 +39,7 @@ Near-misses remain unmatched: missing pack size, a different flavour, a multipac
 - **24 Mantra Organic Kabuli Chana** is a **908 g / 2 lb pouch**, as printed on the barcode-backed pack image—not 500 g. Its pack conversion is 908 g.
 - **Bambino Long Cut Vermicelli** is the Plain 450 g dry pack. The official panel declares calories, protein, carbohydrate, and fat but does not declare fibre. Nourish stores a numeric zero only as the arithmetic subtotal and visibly says **fibre not declared** in item, logging, day, and trend views.
 - **Amul High Protein Paneer** is the current 400 g tin, not the older 200 g pouch.
-- **Coca-Cola records** are separate exact SKUs: Original 750 ml, Zero Sugar 750 ml, Zero Sugar 8 × 250 ml, and Diet Coke 300 ml. A generic “any-brand zero cola” record is not allowed.
+- **Coca-Cola records** are one per *formulation*, not one per pack: Original, Zero Sugar, and Diet Coke each have their own record because their panels genuinely differ. A generic “any-brand zero cola” record is still not allowed.
 
 The following ambiguous or duplicate records were removed rather than guessed:
 
@@ -47,6 +47,32 @@ The following ambiguous or duplicate records were removed rather than guessed:
 - duplicate Kinley Strong Soda;
 - the weaker Epigamia Turbo entry that conflicted with the exact Cookies & Cream 250 ml record;
 - a monk-fruit entry that collapsed different Sweetmate/Zeeero formulations into one product.
+
+## One product is one record
+
+A pack size changes how much was drunk or eaten, never what a millilitre or gram of it
+contains. Coca-Cola Zero Sugar in a 250 ml bottle, a 750 ml bottle and an 8 × 250 ml
+multipack is **one** catalogue record whose panel is stored per 100 ml; the packs are
+`packSizes`, a logging shortcut that fills the real volume so the diary still stores a
+number it can verify.
+
+Two records for the same panel is a correctness problem, not untidiness: the moment one
+copy is corrected the other silently disagrees, and the purchase that happens to match the
+stale one inherits the wrong figure.
+
+What still earns its own record is a different **formulation** — Zero Sugar, Diet and
+Original have genuinely different panels. And if some pack's own label ever prints
+different per-100 numbers, that pack has stopped being the same product and gets its own
+record at that point, on the evidence.
+
+This also removed a false blocker on matching. A retailer title without a pack size
+(`Coca-Cola Zero Sugar PET - Cola Sparkling Soft Drink`) used to stay unmatched because the
+SKU was ambiguous. With one record per formulation the ambiguity is nutritionally empty:
+brand, product and formulation are certain, so the match is safe. Four Zero Sugar titles
+across Amazon and Instamart now resolve to `coca-cola-zero`.
+
+Enforced in tests/catalogue-integrity.test.ts — re-introducing a per-pack duplicate turns
+that suite red.
 
 ## Arithmetic acceptance rule
 

@@ -228,7 +228,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .chip { padding: 9px 13px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); background: rgb(255 255 255 / 0.35); font-size: 10px; font-weight: 700; cursor: pointer; }
 .chip.active { border-color: var(--forest); color: white; background: var(--forest); }
 .purchase-table, .food-table { display: grid; margin-top: 24px; }
-.purchase-row { display: grid; grid-template-columns: 2fr 0.8fr 1fr 0.7fr 40px; gap: 18px; align-items: center; padding: 15px 4px; border-top: 1px solid var(--line); font-size: 11px; }
+.purchase-row { display: grid; grid-template-columns: 2fr 0.8fr 1fr 0.7fr 132px; gap: 18px; align-items: center; padding: 15px 4px; border-top: 1px solid var(--line); font-size: 11px; }
 .purchase-row.header { padding-top: 10px; border: 0; color: var(--muted); font-size: 8px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; }
 .purchase-name { display: grid; gap: 4px; }
 .purchase-name b { font-size: 12px; }
@@ -237,8 +237,17 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .purchase-row i { padding: 5px 8px; border-radius: 99px; font-size: 8px; font-style: normal; font-weight: 750; }
 .purchase-row i.matched { color: #396c2d; background: #e6f1d9; }
 .purchase-row i.review { color: #9b4c26; background: #fee0d1; }
-.purchase-row button { display: grid; width: 30px; height: 30px; place-items: center; border: 0; border-radius: 9px; color: var(--lime); background: var(--ink); cursor: pointer; }
-.purchase-row button:disabled { color: #8f9791; background: #e3e7e1; cursor: not-allowed; }
+/* :not(.text-button) keeps this scoped to the icon quick-add button — without it, this
+   rule's higher specificity was silently overriding .text-button's own styling for every
+   text action in this row ("Add details" included), squashing readable text into an
+   unlabelled 30x30 square. */
+.purchase-row button:not(.text-button) { display: grid; width: 30px; height: 30px; place-items: center; border: 0; border-radius: 9px; color: var(--lime); background: var(--ink); cursor: pointer; }
+.purchase-row button:not(.text-button):disabled { color: #8f9791; background: #e3e7e1; cursor: not-allowed; }
+.purchase-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.purchase-link-row { display: flex; align-items: center; gap: 10px; padding: 0 4px 15px; margin-top: -9px; border-bottom: 1px solid var(--line); }
+.purchase-link-row.saved { color: var(--muted); font-size: 10px; }
+.purchase-link-row.saved a { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--forest); font-weight: 700; white-space: nowrap; text-overflow: ellipsis; }
+.purchase-link-input { box-sizing: border-box; flex: 1 1 auto; min-width: 0; height: 38px; padding: 0 11px; border: 1px solid var(--line-strong); border-radius: 10px; background: white; font-size: 11px; }
 
 .discover-hero { display: grid; grid-template-columns: 1fr 1.15fr 0.42fr; gap: 34px; align-items: end; max-width: 1440px; margin: 0 auto 24px; padding: 32px; border-radius: 26px; background: linear-gradient(135deg, var(--ink-raised), #173326); }
 .discover-hero h2 { margin: 0; font-size: clamp(32px, 3.2vw, 50px); line-height: 0.98; }
@@ -606,7 +615,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
   .hero-stat { display: none; }
   .plan-summary { grid-template-columns: 1fr; }
   .item-search-hero { display: grid; }
-  .purchase-row { grid-template-columns: 1.7fr 0.8fr 1fr 0.65fr 35px; }
+  .purchase-row { grid-template-columns: 1.7fr 0.8fr 1fr 0.65fr 120px; }
   .mobile-log-button { position: fixed; right: 18px; bottom: 18px; z-index: 45; display: inline-flex; min-height: 48px; align-items: center; padding: 0 18px; border: 0; border-radius: 14px; color: var(--ink); background: var(--orange); box-shadow: 0 16px 40px rgb(16 23 34 / 0.24); font-size: 12px; font-weight: 800; }
   /* The floating food action must never cover the target editor's save action. */
   .app-shell:has(.target-editor) > .mobile-log-button { display: none; }
@@ -730,6 +739,11 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .logging-mode-switch button.active { color: white; background: var(--forest); }
 .logging-unit-field { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center; margin-bottom: 9px; color: #d5ded8; font-size: 9px; font-weight: 750; }
 .logging-unit-field select { min-width: 0; height: 36px; padding: 0 9px; border: 0; border-radius: 9px; color: var(--ink); background: white; font-size: 10px; font-weight: 750; }
+/* Pack shortcuts. One product, many packs: each chip fills the real volume or weight, so
+   the diary keeps storing a number it can verify rather than an opaque "1 bottle". */
+.pack-size-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 9px; }
+.pack-size-chips button { min-height: 32px; padding: 0 11px; border: 1px solid rgb(255 255 255 / 0.24); border-radius: 99px; color: #d5ded8; background: rgb(255 255 255 / 0.07); font-size: 10px; font-weight: 750; cursor: pointer; }
+.pack-size-chips button.active { border-color: transparent; color: var(--ink); background: var(--lime); }
 .personal-source { display: block; margin-bottom: 16px; color: #c1cbc4; font-size: 8px; }
 .edit-food-button { width: 100%; margin-bottom: 12px; padding: 11px; border: 1px solid rgb(255 255 255 / 0.24); border-radius: 11px; color: white; background: rgb(255 255 255 / 0.07); font-size: 10px; font-weight: 750; cursor: pointer; }
 .add-food-button { min-height: 49px; font-size: 12px; }
@@ -811,6 +825,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
      phone they get room, because these are the buttons used most while cooking. */
   .dialog-tabs button { min-height: 44px; }
   .single-item-filters button { min-height: 44px; }
+  .pack-size-chips button { min-height: 44px; }
   .component-control > button,
   .component-control input { min-height: 40px; }
   .component-row { grid-template-columns: 1fr auto; grid-template-areas: "name kcal" "control control"; row-gap: 8px; }
@@ -822,7 +837,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
   .meal-component-row input, .meal-component-row > button { min-height: 44px; }
 
   /* Quick-add from Purchases. */
-  .purchase-row button { min-height: 44px; min-width: 44px; }
+  .purchase-row button:not(.text-button) { min-height: 44px; min-width: 44px; }
+  .purchase-link-input, .purchase-link-row button { min-height: 44px; }
 }
 
 /* ---- Ported: photo thumbnails, create-a-food, delete affordance ---- */
@@ -914,7 +930,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .food-photo-button input { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; }
 .food-photo-actions .text-button { color: var(--lime); font-size: 10px; }
 .food-photo-actions .text-button.subtle { color: #8f9c94; font-weight: 650; }
-.food-photo-link { height: 38px; padding: 0 11px; border: 0; border-radius: 10px; background: white; font-size: 11px; }
+.food-photo-link { box-sizing: border-box; min-width: 0; width: 100%; height: 38px; padding: 0 11px; border: 0; border-radius: 10px; background: white; font-size: 11px; }
 .photo-attach-status.saved { color: var(--lime); }
 
 /* Shown only when the app itself has failed to render. Deliberately plain and

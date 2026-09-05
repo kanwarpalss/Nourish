@@ -10,17 +10,36 @@ test("cardIQ food import keeps real grocery products and excludes obvious non-fo
 
   assert.equal(snapshot.orderCount, 2);
   assert.deepEqual(snapshot.items.map((item) => item.name), ["Carrot", "Nandini Good Life Toned Milk, 1L,Liquid"]);
-  assert.deepEqual(matchCardIqFood("Nandini GoodLife Toned Milk"), {}, "missing pack variant must not inherit the 1 L product");
+  // A missing pack size is a certain identity match now (one record per formulation, pack
+  // size is a logging shortcut) — but a DIFFERENT stated fat grade must still refuse, since
+  // Full Cream / Skimmed are different formulations with different panels. See line ~104.
+  assert.deepEqual(matchCardIqFood("Nandini GoodLife Toned Milk"), { matchedFoodId: "nandini-goodlife-toned", matchKind: "Exact product" });
   assert.deepEqual(matchCardIqFood("Nandini Good Life Toned Milk, 1L,Liquid"), { matchedFoodId: "nandini-goodlife-toned", matchKind: "Exact product" });
   assert.deepEqual(matchCardIqFood("Fresh Carrot 500g"), {}, "generic references stay searchable but never auto-populate a purchase");
   assert.equal(isFoodLike("Pampers baby diapers", "Amazon"), false);
   assert.equal(isFoodLike("Fresh Bottle Gourd", "Amazon"), true);
   assert.equal(isFoodLike("दूध", "BigBasket"), true);
+  // "garbage bag" (singular) never caught a title actually printed as "...Bags...", so these
+  // reached the nutrition-research list as if they were food. Household items on Instamart
+  // and BigBasket skip the foodTerms allowlist entirely, so only nonFoodTerms protects them.
+  for (const name of [
+    "Ezee Garbage Bags Medium",
+    "Ezee Biodegradable Extra Large Garbage Bags Green",
+    "Scotch Brite Chakra Stainless Steel Scrubber (Silver)",
+    "Scotch Brite Super Hygienic Heavy Duty Scrub Dots Scrub Pad (Reusable)",
+    "Rantac Rantac Syrup Mint 100 ml Oral Solution",
+    "Vicks Medicated Throat Lozenges 16 pcs",
+  ]) {
+    assert.equal(isFoodLike(name, "Instamart"), false, name);
+    assert.equal(isFoodLike(name, "BigBasket"), false, name);
+  }
 });
 
 test("product matching refuses flavour words and stale matches that point at a different food", () => {
   for (const name of [
-    "So Good Oat Barista Edition Beverage 200ml",
+    // Note: this used to be an example of a flavour word withholding a match, back when
+    // only the Unsweetened panel was confirmed. Barista now has its own retailer panel
+    // (see tests/prototype-logic.test.ts), so it is deliberately not in this list any more.
     "Chicco Toothpaste Apple-Banana Flavour",
     "Unibic Snappers Cream Onion",
     "Aveeno Baby Moisture Cream with oat extract",
@@ -34,28 +53,47 @@ test("product matching refuses flavour words and stale matches that point at a d
     windowStart: "2025-08-09",
     orderCount: 1,
     items: [
+      // A stale matchedFoodId baked into an old snapshot is always discarded and
+      // recomputed fresh, in both directions: a wrong prior match ("oats") is corrected
+      // to the real, now-researched product, and a wrong prior match on something that
+      // still has no evidence ("banana") is correctly wiped rather than trusted.
       { name: "So Good Oat Barista Edition Beverage 200ml", store: "Amazon", orderCount: 1, units: 1, lastOrdered: "2026-07-20", matchedFoodId: "oats", matchKind: "Reference ingredient" },
       { name: "Chicco Toothpaste Apple-Banana Flavour", store: "Amazon", orderCount: 1, units: 1, lastOrdered: "2026-07-20", matchedFoodId: "banana", matchKind: "Reference ingredient" },
       { name: "Fresh Banana Yelakki, 500 g", store: "Amazon", orderCount: 1, units: 1, lastOrdered: "2026-07-20" },
     ],
   });
   assert.deepEqual(sanitized.items, [
-    { name: "So Good Oat Barista Edition Beverage 200ml", store: "Amazon", orderCount: 1, units: 1, lastOrdered: "2026-07-20" },
+    { name: "So Good Oat Barista Edition Beverage 200ml", store: "Amazon", orderCount: 1, units: 1, lastOrdered: "2026-07-20", matchedFoodId: "so-good-oat-barista", matchKind: "Exact product" },
     { name: "Fresh Banana Yelakki, 500 g", store: "Amazon", orderCount: 1, units: 1, lastOrdered: "2026-07-20" },
   ]);
 });
 
 test("only exact researched products receive packaged-food macros", () => {
   assert.deepEqual(matchCardIqFood("Amul Lactose Free Milk, 250 Ml"), { matchedFoodId: "amul-lactose-free", matchKind: "Exact product" });
-  assert.deepEqual(matchCardIqFood("Amul Lactose Free Milk"), {});
-  assert.deepEqual(matchCardIqFood("Amul Lactose Free Milk, 1 L"), {});
+  // A bare title with no pack size is still a certain identity match now that a pack size
+  // is a logging shortcut rather than a second record — see NUTRITION_SOURCES.md "One
+  // product is one record". This is a different claim from the next line: a pack size that
+  // IS stated but has never been recorded still matches nothing, because that pack could
+  // turn out to be a different formulation the researcher has not checked.
+  assert.deepEqual(matchCardIqFood("Amul Lactose Free Milk"), { matchedFoodId: "amul-lactose-free", matchKind: "Exact product" });
+  assert.deepEqual(matchCardIqFood("Amul Lactose Free Milk, 1 L"), {}, "a stated-but-unrecorded pack size still does not match");
   assert.deepEqual(matchCardIqFood("Nandini Paneer, 500 g"), {});
   assert.deepEqual(matchCardIqFood("Amul Diced Cheese Blend Mozzeralla Cheddar"), {});
   assert.deepEqual(matchCardIqFood("Coca-Cola, 750ml"), { matchedFoodId: "coca-cola-original", matchKind: "Exact product" });
-  assert.deepEqual(matchCardIqFood("Coca-Cola Zero Sugar, No Calories Soft Drink PET Bottle, 750ml"), {}, "an unrecorded title is not assumed to be the same SKU");
-  assert.deepEqual(matchCardIqFood("Coca-Cola® ZeroTM Sugar, No Calories Soft Drink PET Bottle, 750ml"), { matchedFoodId: "coca-cola-zero", matchKind: "Exact product" });
-  assert.deepEqual(matchCardIqFood("Coke Zero Zero Cola Sugar, No Calories Soft Drink Pet Bottle, 250 Ml (Pack of 8)"), { matchedFoodId: "coca-cola-zero-250", matchKind: "Exact product" });
-  assert.deepEqual(matchCardIqFood("Coke Zero Zero Cola Sugar, No Calories Soft Drink Pet Bottle, 250 Ml"), {}, "the 250 ml bottle must not inherit the retailer pack-of-8 conversion");
+  assert.deepEqual(matchCardIqFood("Coca-Cola Zero Sugar, No Calories Soft Drink PET Bottle, 750ml"), {}, "a title nobody has recorded still matches nothing");
+  // Every recorded Zero Sugar title lands on the single Zero Sugar record. The pack differs,
+  // the panel does not, so pack size is no longer a reason to withhold a match.
+  for (const title of [
+    "Coca-Cola® ZeroTM Sugar, No Calories Soft Drink PET Bottle, 750ml",
+    "Coke Zero Zero Cola Sugar, No Calories Soft Drink Pet Bottle, 250 Ml (Pack of 8)",
+    "Coca-Cola Zero Sugar PET - Cola Sparkling Soft Drink",
+    "Coke Zero Pet*8 Mp",
+  ]) {
+    assert.deepEqual(matchCardIqFood(title), { matchedFoodId: "coca-cola-zero", matchKind: "Exact product" }, title);
+  }
+  assert.deepEqual(matchCardIqFood("Coke Zero Zero Cola Sugar, No Calories Soft Drink Pet Bottle, 250 Ml"), {}, "an unrecorded title still matches nothing, however close it reads");
+  // Sharing a pack size is not sharing a formulation: Diet Coke keeps its own record.
+  assert.deepEqual(matchCardIqFood("Coca Cola Diet Coke Soft Drink 300 ml"), { matchedFoodId: "diet-coke", matchKind: "Exact product" });
   assert.deepEqual(matchCardIqFood("Fresh Onion Spring Fresh, 100g Pack"), {});
   assert.deepEqual(matchCardIqFood("Raw Pressery Coconut Water 200ml"), matchCardIqFood("Raw Pressery Coconut Water 200 ml"));
   assert.deepEqual(matchCardIqFood("Amul Cheese Block 200g"), matchCardIqFood("Amul Cheese Block 200 g"));

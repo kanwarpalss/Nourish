@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { exactCardIqMatches } from "../app/cardiq-food";
-import { nutritionItems } from "../app/nutrition-data";
+import { nutritionItems, usablePackSizes } from "../app/nutrition-data";
+import { getQuantityLimit } from "../app/prototype-logic";
 import { articles, filterExistingPhotoMap } from "../scripts/source-wikipedia-photos.mjs";
 
 const byId = new Map(nutritionItems.map((food) => [food.id, food]));
@@ -61,9 +62,62 @@ test("known cross-object photo corruptions and unsafe duplicate products cannot 
     const image = byId.get(id)?.imageUrl?.toLowerCase() ?? "";
     for (const fragment of fragments) assert.ok(!image.includes(fragment), `${id}: inherited wrong photo fragment ${fragment}`);
   }
-  for (const removed of ["cola-zero-sugar", "cola-classic", "kinley-strong-soda", "epigamia-turbo-shake", "monk-fruit-sweetener"]) {
+  for (const removed of ["cola-zero-sugar", "cola-classic", "kinley-strong-soda", "epigamia-turbo-shake", "monk-fruit-sweetener", "coca-cola-zero-250"]) {
     assert.equal(byId.has(removed), false, `${removed}: ambiguous or duplicate record must stay removed`);
   }
+});
+
+/**
+ * A pack size changes how much you drank, never what a millilitre of it contains. Splitting
+ * one product across a record per pack duplicates the same panel, and duplicated numbers
+ * drift apart the moment one copy is corrected — which is the whole reason this is a rule
+ * and not a preference. Genuinely different formulations (Zero Sugar vs Diet vs Original)
+ * keep their own records, because those panels really do differ.
+ */
+test("one product is one record: pack size never earns a second catalogue entry", () => {
+  const byProduct = new Map<string, typeof nutritionItems>();
+  for (const food of nutritionItems) {
+    const key = `${food.brand}|${food.name}|${food.amount}${food.unit}|${food.calories}|${food.protein}|${food.carbs}|${food.fat}|${food.fiber}`.toLowerCase();
+    byProduct.set(key, [...(byProduct.get(key) ?? []), food]);
+  }
+  for (const [key, group] of byProduct) {
+    assert.equal(group.length, 1, `${key}: identical panel split across ${group.map((food) => food.id).join(", ")} — give the one record a pack size instead`);
+  }
+
+  // The specific split this rule was written for.
+  const zero = byId.get("coca-cola-zero")!;
+  assert.deepEqual(zero.packSizes?.map((pack) => pack.amount), [250, 750, 2000]);
+  assert.equal(zero.variant, "Zero Sugar", "the variant names the formulation, not a pack");
+
+  // …and the distinction it must not overreach into.
+  assert.notEqual(byId.get("coca-cola-original")!.calories, zero.calories, "Original and Zero Sugar are different panels and stay separate records");
+  assert.ok(byId.has("diet-coke"), "Diet Coke is its own formulation, not a Zero Sugar pack");
+});
+
+test("a declared pack size must be usable, or it must not render at all", () => {
+  for (const food of nutritionItems) {
+    if (!food.packSizes) continue;
+    const usable = usablePackSizes(food);
+    assert.equal(usable.length, food.packSizes.length, `${food.id}: every declared pack size must survive validation`);
+    const limit = getQuantityLimit(food.basis?.unit ?? food.unit);
+    for (const pack of usable) {
+      assert.ok(pack.amount > 0 && pack.amount <= limit, `${food.id}: "${pack.label}" is outside what that unit can log`);
+    }
+  }
+
+  // Junk is dropped rather than rendered as a chip that would fill an impossible amount.
+  const junk = usablePackSizes({ packSizes: [
+    { label: "", amount: 250 },
+    { label: "negative", amount: -1 },
+    { label: "infinite", amount: Number.POSITIVE_INFINITY },
+    { label: "nan", amount: Number.NaN },
+    { label: "over the ceiling", amount: 5001 },
+    { label: "ok", amount: 250 },
+    { label: "ok", amount: 250 },
+  ] as never });
+  assert.deepEqual(junk, [{ label: "ok", amount: 250 }], "only the one sane, non-duplicated pack survives");
+  assert.deepEqual(usablePackSizes({ packSizes: undefined }), []);
+  assert.deepEqual(usablePackSizes({ packSizes: "not an array" as never }), []);
 });
 
 test("high-risk corrected packs retain their exact size and disclosure state", () => {
