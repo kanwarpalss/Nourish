@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { exactCardIqMatches } from "../app/cardiq-food";
+import { exactCardIqMatches, referenceCardIqMatches } from "../app/cardiq-food";
 import { nutritionItems, usablePackSizes } from "../app/nutrition-data";
 import { getQuantityLimit } from "../app/prototype-logic";
 import { articles, filterExistingPhotoMap } from "../scripts/source-wikipedia-photos.mjs";
@@ -43,6 +43,17 @@ test("every exact CardIQ title lands on a real, fully named catalogue variant", 
   }
 });
 
+test("every reference CardIQ title lands on a real Reference-tier ingredient", () => {
+  const retailerTitles = referenceCardIqMatches.map(([, title]) => title);
+  assert.equal(new Set(retailerTitles).size, retailerTitles.length, "reference retailer titles must be unique");
+  for (const [foodId] of referenceCardIqMatches) {
+    const food = byId.get(foodId);
+    assert.ok(food, `${foodId}: reference purchase target is missing`);
+    assert.equal(food.category, "Ingredient", `${foodId}: reference purchase target must be an open ingredient`);
+    assert.equal(food.source.trust, "Reference", `${foodId}: reference purchase target must retain Reference provenance`);
+  }
+});
+
 test("known cross-object photo corruptions and unsafe duplicate products cannot return", () => {
   const wrongFragments: Record<string, string[]> = {
     tomato: ["ars_cucumber"],
@@ -77,7 +88,9 @@ test("known cross-object photo corruptions and unsafe duplicate products cannot 
 test("one product is one record: pack size never earns a second catalogue entry", () => {
   const byProduct = new Map<string, typeof nutritionItems>();
   for (const food of nutritionItems) {
-    const key = `${food.brand}|${food.name}|${food.amount}${food.unit}|${food.calories}|${food.protein}|${food.carbs}|${food.fat}|${food.fiber}`.toLowerCase();
+    // Different flavours/formulations may legitimately publish the same panel; the
+    // variant is part of product identity, while pack size is not.
+    const key = `${food.brand}|${food.name}|${food.variant}|${food.amount}${food.unit}|${food.calories}|${food.protein}|${food.carbs}|${food.fat}|${food.fiber}`.toLowerCase();
     byProduct.set(key, [...(byProduct.get(key) ?? []), food]);
   }
   for (const [key, group] of byProduct) {
@@ -118,6 +131,13 @@ test("a declared pack size must be usable, or it must not render at all", () => 
   assert.deepEqual(junk, [{ label: "ok", amount: 250 }], "only the one sane, non-duplicated pack survives");
   assert.deepEqual(usablePackSizes({ packSizes: undefined }), []);
   assert.deepEqual(usablePackSizes({ packSizes: "not an array" as never }), []);
+});
+
+test("the unresolved Nutri Hatch panel cannot enter the loggable catalogue", () => {
+  // Its published 647 kcal conflicts with the listed macros, and its old 6/30-piece
+  // shortcuts filled 6/30 grams. Keep the research record, not a loggable number.
+  assert.equal(byId.has("nutri-hatch-white-eggs"), false);
+  assert.equal(exactCardIqMatches.some(([id]) => id === "nutri-hatch-white-eggs"), false);
 });
 
 test("high-risk corrected packs retain their exact size and disclosure state", () => {

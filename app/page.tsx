@@ -6,11 +6,11 @@ import { FoodIcon, foodIconKey } from "./food-icon";
 import { freshTrayId, freshUnique } from "./ids";
 import { addToTray, areFoodConversionsValid, cloneNutritionItem, cloneUserMeal, createCustomFood, createUserMeal, forkFoodForEdit, getSingleItemKind, isOwnedFood, isUserMealNameValid, MAX_CONVERSION_LABEL_LENGTH, MAX_FOOD_CONVERSIONS, MAX_MEAL_COMPONENTS, MAX_MEAL_NAME_LENGTH, mergeFoodCatalog, singleItemKindLabel, upsertUserMeal, userMealToNutritionItem, userMealTotals, type SingleItemKind, type TrayItem, type UserMeal } from "./logging-session";
 import { defaultCompositeItems, findComponentFood } from "./composite-foods";
-import { createProfile, deleteProfile as deleteRemoteProfile, describeSyncStatus, fetchProfiles, pullDiary, pushDiary, renameProfile, DEFAULT_PROFILE_ID, type DiaryProfile, type SyncStatus } from "./diary-sync";
+import { createProfile, deleteProfile as deleteRemoteProfile, describeSyncStatus, fetchProfiles, pullDiary, pushDiary, reconcilePulledDiary, reconcilePushedDiary, renameProfile, DEFAULT_PROFILE_ID, type DiaryProfile, type SyncStatus } from "./diary-sync";
 import { deleteFoodPhoto, deleteLogPhoto, foodPhotoKeyFromUrl, isAutoLoadedFoodImage, isSupportedPhotoFile, photoUrl, uploadFoodPhoto, uploadLogPhoto, type LogPhotoMeta } from "./log-photos";
-import { canRestoreRecord, clearAllUserData, emptyNutritionState, exportNutritionState, nutritionStorageKeys, withLogIds, isSafeImageUrl, logsForDay, MAX_STORED_DAYS, MAX_TARGET_VALUE, mergeNutritionBackup, nextTargetEditTime, parseExportedNutritionState, parseSavedNutritionState, readStoredNutritionRaw, removeRecord, restoreRecord, upsertWeightEntry, withDayLogs, wouldDropOldestDay, writeStoredNutritionState, type RemovableKind, type RemovedRecord, type SavedLogEntry, type SavedNutritionState, type SavedTargets, type WeightEntry } from "./local-nutrition-state";
-import { DEFAULT_TARGETS, loggableMeals, resolveLoggedFood, summariseHistory, summariseTrend, type DaySummary } from "./day-history";
-import { estimateSatiety, getBangaloreClock, getBasisAmountForLogging, getEnergyRunway, getLoggingUnitLabel, getLoggingUnits, getQuantityLimit, hasNutritionTarget, isQuantityValid, matchesNutritionTarget, matchesRecipe, satietyLabel, scaleNutrition, scaleNutritionForUnit, sumLoggedNutrition, sumNutritionDetails, type DashboardClock, type NutritionTarget } from "./prototype-logic";
+import { canRestoreRecord, clearAllUserData, emptyNutritionState, exportNutritionState, nutritionStorageKeys, withLogIds, isSafeImageUrl, logsForDay, MAX_STORED_DAYS, MAX_TARGET_VALUE, mergeNutritionBackup, nextTargetEditTime, parseExportedNutritionState, parseSavedNutritionState, readStoredNutritionRaw, removeRecord, restoreRecord, stringifySavedNutritionState, upsertWeightEntry, withDayLogs, wouldDropOldestDay, writeStoredNutritionState, type RemovableKind, type RemovedRecord, type SavedLogEntry, type SavedNutritionState, type SavedTargets, type WeightEntry } from "./local-nutrition-state";
+import { DEFAULT_TARGETS, loggableMeals, recentDayKeys, resolveLoggedFood, summariseHistory, summariseTrend, trendDaysInWindow, type DaySummary } from "./day-history";
+import { clampQuantityForUnit, estimateSatiety, getBangaloreClock, getBasisAmountForLogging, getEnergyRunway, getLoggingUnitLabel, getLoggingUnits, getQuantityLimit, hasNutritionTarget, isQuantityValid, matchesNutritionTarget, matchesRecipe, satietyLabel, scaleNutrition, scaleNutritionForUnit, sumLoggedNutrition, sumNutritionDetails, type DashboardClock, type NutritionTarget } from "./prototype-logic";
 import { meals, nutritionItems, SOURCE_LINKS, usablePackSizes, type Meal, type NutritionItem, type NutritionUnit } from "./nutrition-data";
 
 type Area = "plan" | "track";
@@ -21,6 +21,33 @@ type Food = NutritionItem;
 type Recipe = Meal;
 type PlannedEntry = Pick<Meal, "id" | "name" | "calories" | "protein" | "carbs" | "fat" | "fiber"> & { serving: string; kind: "food" | "meal"; fiberDeclared?: boolean };
 type TargetValues = Omit<SavedTargets, "updatedAt">;
+
+/** Keep keyboard users inside a dialog and return focus to its opener. */
+function useDialogKeyboard(active: boolean, onClose: () => void) {
+  const dialogRef = useRef<HTMLElement | null>(null);
+  const closeRef = useRef(onClose);
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
+  useEffect(() => {
+    if (!active || !dialogRef.current) return;
+    const dialog = dialogRef.current;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusables = () => Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')).filter((element) => element.getClientRects().length > 0);
+    (dialog.querySelector<HTMLElement>("[data-initial-focus]") ?? focusables()[0] ?? dialog).focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); closeRef.current(); return; }
+      if (event.key !== "Tab") return;
+      const available = focusables();
+      if (available.length === 0) { event.preventDefault(); dialog.focus(); return; }
+      const first = available[0];
+      const last = available[available.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) { event.preventDefault(); first.focus(); }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => { document.removeEventListener("keydown", onKeyDown); opener?.focus(); };
+  }, [active]);
+  return dialogRef;
+}
 
 /** Which person's diary this device had open. Not the diary itself — just the pointer. */
 const PROFILE_STORAGE_KEY = "nourish.profile";
@@ -296,10 +323,14 @@ const WEIGHT_CHART_RANGES = [
 ] as const;
 type WeightChartRangeLabel = (typeof WEIGHT_CHART_RANGES)[number]["label"];
 
-function weightEntriesInRange(entries: WeightEntry[], days: number | null) {
+function weightEntriesInRange(entries: WeightEntry[], days: number | null, todayKey: string) {
   if (days === null || entries.length === 0) return entries;
-  const cutoff = Date.parse(`${entries.at(-1)?.date}T00:00:00.000Z`) - days * 86_400_000;
-  return entries.filter((entry) => Date.parse(`${entry.date}T00:00:00.000Z`) >= cutoff);
+  const today = Date.parse(`${todayKey}T00:00:00.000Z`);
+  const cutoff = today - (days - 1) * 86_400_000;
+  return entries.filter((entry) => {
+    const date = Date.parse(`${entry.date}T00:00:00.000Z`);
+    return date >= cutoff && date <= today;
+  });
 }
 
 function weightChartLayout(entries: WeightEntry[], height: number) {
@@ -316,10 +347,11 @@ function weightChartLayout(entries: WeightEntry[], height: number) {
 }
 
 /** The full trend chart, opened "as needed" rather than living inline — see WeightCard. */
-function WeightTrendDialog({ entries, onDelete, onClose }: { entries: WeightEntry[]; onDelete: (date: string) => void; onClose: () => void }) {
+function WeightTrendDialog({ entries, todayKey, onDelete, onClose }: { entries: WeightEntry[]; todayKey: string; onDelete: (date: string) => void; onClose: () => void }) {
+  const dialogRef = useDialogKeyboard(true, onClose);
   const [range, setRange] = useState<WeightChartRangeLabel>("1M");
   const rangeDays = WEIGHT_CHART_RANGES.find((option) => option.label === range)?.days ?? null;
-  const inRange = weightEntriesInRange(entries, rangeDays);
+  const inRange = weightEntriesInRange(entries, rangeDays, todayKey);
   const height = WEIGHT_CHART_HEIGHT;
   const { width, points, minimum, maximum } = weightChartLayout(inRange, height);
   const linePoints = points.map((point) => `${point.x},${point.y}`).join(" ");
@@ -330,7 +362,7 @@ function WeightTrendDialog({ entries, onDelete, onClose }: { entries: WeightEntr
   }, []);
   return (
     <div className="dialog-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}>
-      <section className="food-dialog weight-trend-dialog" role="dialog" aria-modal="true" aria-labelledby="weight-trend-title">
+      <section ref={dialogRef} className="food-dialog weight-trend-dialog" role="dialog" aria-modal="true" aria-labelledby="weight-trend-title" tabIndex={-1}>
         <header>
           <div><span className="eyebrow">Body weight</span><h2 id="weight-trend-title">Weight trend</h2></div>
           <button className="close-button" onClick={onClose} aria-label="Close weight trend">×</button>
@@ -398,7 +430,7 @@ function WeightCard({ dayKey, entries, onSave, onDelete }: { dayKey: string; ent
           stays a fixed size on the Track home page no matter how many weigh-ins pile up —
           "as needed" per KP, not permanently taking up room. */}
       {entries.length ? <button className="weight-trend-toggle" onClick={() => setShowTrend(true)}>View trend chart <span>↗</span></button> : null}
-      {showTrend && entries.length ? <WeightTrendDialog entries={entries} onDelete={onDelete} onClose={() => setShowTrend(false)} /> : null}
+      {showTrend && entries.length ? <WeightTrendDialog entries={entries} todayKey={dayKey} onDelete={onDelete} onClose={() => setShowTrend(false)} /> : null}
     </section>
   );
 }
@@ -520,19 +552,29 @@ function TodayView({ clock, profileName, calories, macros, entries, quickFoods, 
   );
 }
 
-function HistoryView({ history, clock, targets, entriesFor, profileId, photoIndex, onDeleteEntry, onDeleteDay }: {
+function HistoryView({ history, clock, targets, targetsAreDefaults, entriesFor, profileId, photoIndex, onAddDay, onEditEntry, onDeleteEntry, onDeleteDay }: {
   history: DaySummary[];
   clock: DashboardClock;
   targets: typeof DEFAULT_TARGETS;
+  targetsAreDefaults: boolean;
   entriesFor: (dayKey: string) => LoggedDisplayEntry[];
   profileId: string;
   photoIndex: PhotoIndex;
+  onAddDay: (dayKey: string) => void;
+  onEditEntry: (dayKey: string, entry: LoggedDisplayEntry) => void;
   onDeleteEntry: (dayKey: string, logIndex: number, label: string) => void;
   onDeleteDay: (dayKey: string) => void;
 }) {
   const [selectedKey, setSelectedKey] = useState<string | null>(history[0]?.dayKey ?? null);
   const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
-  const monthPrefix = clock.dayKey.slice(0, 7);
+  const [monthPrefix, setMonthPrefix] = useState(history[0]?.dayKey.slice(0, 7) ?? clock.dayKey.slice(0, 7));
+  const changeMonth = (delta: number) => {
+    const [y, m] = monthPrefix.split("-").map(Number);
+    const next = new Date(Date.UTC(y, m - 1 + delta, 1)).toISOString().slice(0, 7);
+    if (next > clock.dayKey.slice(0, 7)) return;
+    setMonthPrefix(next);
+    setSelectedKey(history.find((day) => day.dayKey.startsWith(next))?.dayKey ?? null);
+  };
   const [year, month] = monthPrefix.split("-").map(Number);
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const firstWeekday = (new Date(Date.UTC(year, month - 1, 1)).getUTCDay() + 6) % 7; // Monday-first
@@ -542,34 +584,23 @@ function HistoryView({ history, clock, targets, entriesFor, profileId, photoInde
   });
   // Falling back to the newest day matters once days can be deleted: the panel would
   // otherwise go blank and stay blank the moment KP removes whichever day he was reading.
-  const selected = history.find((day) => day.dayKey === selectedKey) ?? history[0] ?? null;
+  const selected = history.find((day) => day.dayKey === selectedKey) ?? null;
   const monthLabel = new Date(`${monthPrefix}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
-
-  if (history.length === 0) {
-    return (
-      <>
-        <SectionHeading eyebrow="Track · History" title="Your history starts today" description="Every day you log is kept here from now on. Nothing is invented and no day is filled in for you." action={<span className="prototype-badge">0 days recorded</span>} />
-        <div className="empty-state">
-          <strong>No completed days yet.</strong>
-          <span>Today’s diary appears here once the Bangalore day rolls over. Days you don’t log stay blank rather than counting as zero.</span>
-        </div>
-      </>
-    );
-  }
 
   return (
     <>
-      <SectionHeading eyebrow="Track · History" title={`${history.length} ${history.length === 1 ? "day" : "days"} recorded`} description="Only days you actually logged appear. A blank day means no diary was kept, not a day without food." action={<span className="prototype-badge">Your data</span>} />
+      <SectionHeading eyebrow="Track · History" title={`${history.length} ${history.length === 1 ? "day" : "days"} recorded`} description="Only days you actually logged appear. A blank day means no diary was kept, not a day without food. Select a blank past day to add a missed entry." action={<span className="prototype-badge">Your data</span>} />
       <div className="history-layout">
         <section className="surface-card calendar-card">
-          <div className="section-title-row"><div><span className="eyebrow">{monthLabel}</span><h2>Days you logged</h2></div><div className="legend"><i /> Within {Math.round(targets.calories * 0.08)} kcal <i /> Outside</div></div>
+          <div className="section-title-row"><div><span className="eyebrow">{monthLabel}</span><h2>Days you logged</h2></div><div className="calendar-month-nav"><button onClick={() => changeMonth(-1)} aria-label="Previous month">‹</button><button onClick={() => changeMonth(1)} disabled={monthPrefix >= clock.dayKey.slice(0, 7)} aria-label="Next month">›</button></div></div>
+          <p className="sample-note">{targetsAreDefaults ? "Set personal targets to compare days." : `Colours compare logged food with your current ${targets.calories.toLocaleString("en-IN")} kcal target; a logged day may still be incomplete.`}</p>
           <div className="calendar-weekdays">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => <span key={d}>{d}</span>)}</div>
           <div className="month-grid">
             {Array.from({ length: firstWeekday }, (_, index) => <i key={`pad-${index}`} className="month-pad" />)}
             {monthDays.map((item) => {
-              const state = !item.summary ? "no-data" : Math.abs(item.summary.calories - targets.calories) <= targets.calories * 0.08 ? "within" : item.summary.calories > targets.calories ? "over" : "under";
+              const state = !item.summary ? "no-data" : targetsAreDefaults ? "logged" : Math.abs(item.summary.calories - targets.calories) <= targets.calories * 0.08 ? "within" : item.summary.calories > targets.calories ? "over" : "under";
               return (
-                <button key={item.dayKey} className={`${state} ${selectedKey === item.dayKey ? "selected" : ""}`} disabled={!item.summary} onClick={() => setSelectedKey(item.dayKey)} aria-pressed={selectedKey === item.dayKey} aria-label={item.summary ? `${item.day} ${monthLabel}: ${Math.round(item.summary.calories)} kcal` : `${item.day} ${monthLabel}: nothing logged`}>
+                <button key={item.dayKey} className={`${state} ${selectedKey === item.dayKey ? "selected" : ""}`} disabled={item.dayKey >= clock.dayKey} onClick={() => setSelectedKey(item.dayKey)} aria-pressed={selectedKey === item.dayKey} aria-label={item.summary ? `${item.day} ${monthLabel}: ${Math.round(item.summary.calories)} kcal` : `${item.day} ${monthLabel}: nothing logged; select to add food`}>
                   <span>{item.day}</span>
                   {item.summary ? <><b>{Math.round(item.summary.calories)}</b><small>kcal</small></> : <small className="no-data-mark">{item.isFuture ? "" : "—"}</small>}
                 </button>
@@ -589,14 +620,15 @@ function HistoryView({ history, clock, targets, entriesFor, profileId, photoInde
                 <div><span>Fat</span><strong>{selected.fat.toFixed(1)} g</strong></div>
                 <div><span>Fibre</span><strong>{selected.fiberUnknownEntries > 0 ? `${selected.fiber.toFixed(1)} g known` : `${selected.fiber.toFixed(1)} g`}</strong>{selected.fiberUnknownEntries > 0 ? <small>{selected.fiberUnknownEntries} item{selected.fiberUnknownEntries === 1 ? "" : "s"} not declared</small> : null}</div>
               </div>
-              <span className="sample-note">Against your {targets.calories.toLocaleString("en-IN")} kcal target: {selected.calories > targets.calories ? `${Math.round(selected.calories - targets.calories).toLocaleString("en-IN")} kcal over` : `${Math.round(targets.calories - selected.calories).toLocaleString("en-IN")} kcal under`}.</span>
-              {/* A past day was read-only until now, so one mistyped entry stayed wrong for ever. */}
+              <span className="sample-note">{targetsAreDefaults ? "No personal target set. This is the food recorded, not a full-day assessment." : `Against your current ${targets.calories.toLocaleString("en-IN")} kcal target: ${selected.calories > targets.calories ? `${Math.round(selected.calories - targets.calories).toLocaleString("en-IN")} kcal over` : `${Math.round(targets.calories - selected.calories).toLocaleString("en-IN")} kcal under`}. Older targets and whether the day was complete are not recorded.`}</span>
+              <button className="button lime" onClick={() => onAddDay(selected.dayKey)}>＋ Add food to this day</button>
               <ul className="history-entry-list">
                 {entriesFor(selected.dayKey).map((entry) => (
                   <li key={`${entry.logIndex}-${entry.food.id}`}>
                     {entry.logId && photoIndex[entry.logId] ? <EntryPhotoThumb profileId={profileId} logId={entry.logId} meta={photoIndex[entry.logId]} /> : null}
                     <span>{entry.meal?.name ?? foodLabel(entry.food)}</span>
                     <strong>{Math.round(entry.food.calories)} kcal</strong>
+                    <button onClick={() => onEditEntry(selected.dayKey, entry)} aria-label={`Edit ${entry.meal?.name ?? foodLabel(entry.food)} from ${selected.dayKey}`}>Edit</button>
                     <button onClick={() => entry.logIndex !== undefined && onDeleteEntry(selected.dayKey, entry.logIndex, entry.meal?.name ?? foodLabel(entry.food))} aria-label={`Remove ${entry.meal?.name ?? foodLabel(entry.food)} from ${selected.dayKey}`}>×</button>
                   </li>
                 ))}
@@ -612,9 +644,10 @@ function HistoryView({ history, clock, targets, entriesFor, profileId, photoInde
             </>
           ) : (
             <>
-              <span className="eyebrow bright">No day selected</span>
-              <h2>Pick a day</h2>
-              <p className="history-message">Days with a diary are selectable. Blank days were never logged.</p>
+              <span className="eyebrow bright">{selectedKey ? formatShortDate(selectedKey) : "No day selected"}</span>
+              <h2>{selectedKey ? "Nothing logged" : "Pick a day"}</h2>
+              <p className="history-message">{selectedKey ? "This past day has no diary yet. Add only what you know you ate; an incomplete day is not a zero-food day." : "Choose a past day to review or add food."}</p>
+              {selectedKey ? <button className="button lime" onClick={() => onAddDay(selectedKey)}>＋ Add food to this day</button> : null}
             </>
           )}
         </aside>
@@ -623,11 +656,12 @@ function HistoryView({ history, clock, targets, entriesFor, profileId, photoInde
   );
 }
 
-function TrendsView({ history, targets }: { history: DaySummary[]; targets: typeof DEFAULT_TARGETS }) {
+function TrendsView({ history, targets, targetsAreDefaults, todayKey }: { history: DaySummary[]; targets: typeof DEFAULT_TARGETS; targetsAreDefaults: boolean; todayKey: string }) {
   const ranges = [7, 30, 90] as const;
   const [range, setRange] = useState<(typeof ranges)[number]>(30);
-  const window = summariseTrend(history, range, targets.calories);
-  const bars = history.slice(0, range).reverse();
+  const endDayKey = recentDayKeys(todayKey, 2)[0]; // Today is still being written; show complete past calendar dates.
+  const window = summariseTrend(history, range, targetsAreDefaults ? null : targets.calories, endDayKey);
+  const bars = trendDaysInWindow(history, range, endDayKey).reverse();
   const peak = Math.max(targets.calories, ...bars.map((day) => day.calories));
 
   return (
@@ -635,7 +669,7 @@ function TrendsView({ history, targets }: { history: DaySummary[]; targets: type
       <SectionHeading
         eyebrow="Track · Trends"
         title="Your rhythm, not a report card"
-        description="Averages count only the days you actually logged. A day without a diary is never treated as a day without food."
+        description="Averages count only days with food recorded in this calendar window. Missing or partly logged days are not evidence of eating less."
         action={<div className="segmented compact">{ranges.map((value) => <button key={value} className={range === value ? "active" : ""} onClick={() => setRange(value)}>{value}D</button>)}</div>}
       />
       {window.average === null ? (
@@ -648,7 +682,7 @@ function TrendsView({ history, targets }: { history: DaySummary[]; targets: type
           <section className="surface-card calorie-trend">
             <div className="section-title-row"><div><span className="eyebrow">Daily energy · last {range} days</span><h2>Average {Math.round(window.average.calories).toLocaleString("en-IN")} kcal</h2></div><span className="soft-badge">{window.loggedDays} of {range} days logged</span></div>
             <div className="trend-chart" role="img" aria-label={`Calories across ${window.loggedDays} logged days, averaging ${Math.round(window.average.calories)}`}>
-              <i className="target-line" style={{ bottom: `${Math.round((targets.calories / peak) * 100)}%` }}><span>{targets.calories.toLocaleString("en-IN")} target</span></i>
+              {!targetsAreDefaults ? <i className="target-line" style={{ bottom: `${Math.round((targets.calories / peak) * 100)}%` }}><span>{targets.calories.toLocaleString("en-IN")} current target</span></i> : null}
               {bars.map((day) => <span key={day.dayKey} title={`${formatShortDate(day.dayKey)}: ${Math.round(day.calories).toLocaleString("en-IN")} kcal`} style={{ height: `${Math.max(3, Math.round((day.calories / peak) * 100))}%` }} />)}
             </div>
             <div className="chart-axis"><span>{formatShortDate(bars[0]?.dayKey)}</span><span>{formatShortDate(bars[bars.length - 1]?.dayKey)}</span></div>
@@ -657,7 +691,7 @@ function TrendsView({ history, targets }: { history: DaySummary[]; targets: type
             <span className="eyebrow bright">Average macros per logged day</span>
             <h2>{Math.round(window.average.protein)} g protein</h2>
             <p>{Math.round(window.average.carbs)} g carbs · {Math.round(window.average.fat)} g fat · {Math.round(window.average.fiber)} g known fibre, averaged across {window.loggedDays} {window.loggedDays === 1 ? "day" : "days"}{window.fiberUnknownDays > 0 ? `; ${window.fiberUnknownDays} ${window.fiberUnknownDays === 1 ? "day includes" : "days include"} food whose fibre was not declared` : ""}.</p>
-            <div className="insight-number"><strong>{window.average.protein >= targets.protein ? "On target" : `${Math.round(targets.protein - window.average.protein)} g short`}</strong><span>against your {targets.protein} g protein target.</span></div>
+            <div className="insight-number">{targetsAreDefaults ? <span>Set personal targets to compare intake. A logged day may be incomplete.</span> : <><strong>{window.average.protein >= targets.protein ? "At or above current target" : `${Math.round(targets.protein - window.average.protein)} g below current target`}</strong><span>against your current {targets.protein} g protein target. Older targets and day completeness are not recorded.</span></>}</div>
           </section>
           <section className="surface-card macro-average">
             <span className="eyebrow">Energy split</span><h2>Where the calories came from</h2>
@@ -674,10 +708,8 @@ function TrendsView({ history, targets }: { history: DaySummary[]; targets: type
             </div>
           </section>
           <section className="surface-card consistency-card">
-            <span className="eyebrow">Consistency</span>
-            <h2>{window.daysOnTarget ?? 0} of {window.loggedDays} logged days</h2>
-            <p>landed within 8% of your {targets.calories.toLocaleString("en-IN")} kcal target.</p>
-            <div className="dot-field">{bars.map((day) => <i key={day.dayKey} className={Math.abs(day.calories - targets.calories) <= targets.calories * 0.08 ? "hit" : "miss"} />)}</div>
+            <span className="eyebrow">Recorded days</span>
+            {targetsAreDefaults ? <><h2>{window.loggedDays} of {range} days</h2><p>had food recorded. Set personal targets to compare intake; missing days are not zero-food days.</p></> : <><h2>{window.daysOnTarget ?? 0} of {window.loggedDays} logged days</h2><p>had recorded calories within 8% of your current {targets.calories.toLocaleString("en-IN")} kcal target. This is not a completion or health score.</p><div className="dot-field">{bars.map((day) => <i key={day.dayKey} className={Math.abs(day.calories - targets.calories) <= targets.calories * 0.08 ? "hit" : "miss"} />)}</div></>}
           </section>
         </div>
       )}
@@ -755,7 +787,7 @@ function PurchaseRow({ item, linkKey, savedLink, onAdd, onCreateFromPurchase, on
         <span><i className={item.match === "Matched" ? "matched" : "review"}>{item.food ? item.matchKind ?? item.match : "Needs label"}</i></span>
         <span className="purchase-actions">
           {item.food
-            ? <button aria-label={`Quick add ${item.name}`} onClick={() => onAdd(item.food)}>＋</button>
+            ? <button aria-label={`Quick add ${item.name}`} onClick={() => { if (item.food) onAdd(item.food); }}>＋</button>
             : <>
                 <button className="text-button" aria-label={`Add exact label details for ${item.name}`} onClick={() => onCreateFromPurchase(item.name)}>Add details</button>
                 <button className="text-button subtle" aria-label={savedLink ? `Edit saved link for ${item.name}` : `Paste a reference link for ${item.name}`} onClick={() => setLinkOpen((open) => !open)}>{savedLink ? "🔗 link saved" : linkOpen ? "Hide link field" : "🔗 paste a link"}</button>
@@ -809,6 +841,7 @@ function RecipeCard({ recipe, onOpen, onPlan }: { recipe: Recipe; onOpen: (recip
  * two doors into it — a second form would be a second set of validation rules.
  */
 function PlanFoodEditor({ initial, initialName = "", copying = false, profileId, onClose, onSave }: { initial: Food | null; initialName?: string; copying?: boolean; profileId: string; onClose: () => void; onSave: (food: Food, isNew: boolean) => void }) {
+  const dialogRef = useDialogKeyboard(true, onClose);
   const creating = initial === null || copying;
   // Editing a researched food forks a personal copy rather than rewriting the
   // catalogue entry, which is what forkFoodForEdit already guarantees for Track.
@@ -823,7 +856,7 @@ function PlanFoodEditor({ initial, initialName = "", copying = false, profileId,
   });
   return (
     <div className="dialog-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}>
-      <section className="food-dialog plan-food-dialog" role="dialog" aria-modal="true" aria-labelledby="plan-food-editor-title">
+      <section ref={dialogRef} className="food-dialog plan-food-dialog" role="dialog" aria-modal="true" aria-labelledby="plan-food-editor-title" tabIndex={-1}>
         <header>
           <div><span className="eyebrow">Plan · Items</span><h2 id="plan-food-editor-title">{copying ? "Copy Single Item" : creating ? "Add a Single Item" : "Edit Single Item"}</h2></div>
           <button className="close-button" onClick={onClose} aria-label={creating ? "Close new item" : "Close item editor"}>×</button>
@@ -879,7 +912,7 @@ function ItemsView({ planned, catalog, onPlan, onRemove, onCreate, onEdit, onCop
       <div className="item-catalogue-grid">{shown.map((food) => <article className="item-card surface-card" key={food.id}>
         <div className="item-card-head"><span className={`trust-mark ${food.source.trust === "Label mirror" ? "review" : ""}`}>{food.source.trust}</span>{isOwnedFood(food) ? <span className="owned-tag">Yours</span> : null}{food.category === "OrderedFood" ? <span className="owned-tag ready">Ready meal</span> : null}<small>{food.availability}</small></div>
         <div><span className="item-brand">{food.brand ?? food.category}</span><h2>{food.name}</h2><p>Per {food.amount} {food.unit}</p></div>
-        <div className="item-nutrition"><strong>{Math.round(food.calories)}<small> kcal</small></strong><span>{food.protein}g <small>protein</small></span><span>{food.carbs}g <small>carbs</small></span><span>{food.fat}g <small>fat</small></span><span>{food.fiberDeclared === false ? "—" : `${food.fiber}g`} <small>{food.fiberDeclared === false ? "fibre not declared" : "fibre"}</small></span></div>
+        <div className="item-nutrition"><strong title={food.energyMacroMismatch ? "* Label calories and macros differ by more than 10%; both values are retained." : undefined}>{Math.round(food.calories)}{food.energyMacroMismatch ? "*" : ""}<small> kcal</small></strong><span>{food.protein}g <small>protein</small></span><span>{food.carbs}g <small>carbs</small></span><span>{food.fat}g <small>fat</small></span><span>{food.fiberDeclared === false ? "—" : `${food.fiber}g`} <small>{food.fiberDeclared === false ? "fibre not declared" : "fibre"}</small></span></div>
         <div className="fullness-line" title="Estimated from protein, fibre and energy density"><i className="fullness-track"><span style={{ width: `${estimateSatiety(food)}%` }} /></i><small>{satietyLabel(estimateSatiety(food))} · est. {estimateSatiety(food)}/100</small></div>
         <div className="item-card-actions">{food.source.url ? <a href={food.source.url} target="_blank" rel="noreferrer">Source ↗</a> : <span className="personal-source">{food.source.label}</span>}<button className="text-button" onClick={() => onEdit(food)}>Edit</button><button className="text-button" onClick={() => onCopy(food)}>Copy</button>{isOwnedFood(food) ? <button className="text-button danger" onClick={() => onDelete(food)} aria-label={`Delete ${foodLabel(food)}`}>Delete</button> : null}<button className="button primary" onClick={() => onPlan(food)}>＋ Plan this</button></div>
       </article>)}</div>
@@ -941,13 +974,15 @@ function MealsView({ onRecipe, planned, catalog, userMeals, onPlan, onPlanFood, 
   const bounds: NutritionTarget = { maxCalories: boundFrom(target.maxCalories), minProtein: boundFrom(target.minProtein), maxProtein: boundFrom(target.maxProtein) };
   const query = search.trim().toLowerCase();
   const matchesText = (food: Food) => !query || [food.name, food.brand, food.variant, ...food.aliases].join(" ").toLowerCase().includes(query);
+  const assessablePersonalFilter = filter === "All" || filter === "High protein" || filter === "Low fat" || filter === "High fibre";
+  const matchesPersonalFilter = (food: Food) => filter === "All" || filter === "High protein" && food.protein >= 25 || filter === "Low fat" && food.fat <= 10 || filter === "High fibre" && food.fiberDeclared !== false && food.fiber >= 8;
   // KP's own saved meals, shown as meals rather than buried in the logger.
   const ownMeals = userMeals
     .map((meal) => ({ meal, food: userMealToNutritionItem(meal) }))
-    .filter(({ food }) => matchesText(food) && matchesNutritionTarget(food, bounds));
+    .filter(({ food }) => assessablePersonalFilter && matchesText(food) && matchesNutritionTarget(food, bounds) && matchesPersonalFilter(food));
   // A ready-to-eat pack carries one nutrition label, so it stays a product —
   // but it is eaten as a meal, so it belongs in this list too.
-  const preparedMeals = catalog.filter((food) => food.category === "OrderedFood" && matchesText(food) && matchesNutritionTarget(food, bounds));
+  const preparedMeals = catalog.filter((food) => food.category === "OrderedFood" && assessablePersonalFilter && matchesText(food) && matchesNutritionTarget(food, bounds) && matchesPersonalFilter(food));
   const matched = recipes.filter((recipe) => matchesRecipe(recipe, search, filter) && matchesNutritionTarget(recipe, bounds));
   const shown = sortByFullness
     ? [...matched].sort((a, b) => estimateSatiety(b) - estimateSatiety(a) || b.protein - a.protein)
@@ -968,6 +1003,7 @@ function MealsView({ onRecipe, planned, catalog, userMeals, onPlan, onPlanFood, 
       </div>
       <div className="filter-definition"><span><b>High protein</b> 25g+</span><span><b>Low fat</b> ≤10g</span><span><b>High fibre</b> 8g+</span><small>Transparent app filters, not regulatory label claims.</small></div>
       <div className="result-count">{shown.length} of {recipes.length} meals{hasNutritionTarget(bounds) ? " fit your numbers" : ""}</div>
+      {!assessablePersonalFilter ? <p className="filter-scope-note">This {filter.toLowerCase()} filter covers curated recipes only. Saved and ready meals are hidden because their dietary or cooking-time status has not been checked.</p> : null}
       {ownMeals.length > 0 || preparedMeals.length > 0 ? (
         <section className="own-meals">
           <div className="section-title-row"><div><span className="eyebrow">Yours and ready to eat</span><h2>{ownMeals.length} saved · {preparedMeals.length} ready meals</h2></div></div>
@@ -976,7 +1012,7 @@ function MealsView({ onRecipe, planned, catalog, userMeals, onPlan, onPlanFood, 
               <article className="own-meal-card surface-card" key={meal.id}>
                 <div className="item-card-head"><span className="owned-tag">Yours</span><small>{meal.components.length} item{meal.components.length === 1 ? "" : "s"}</small></div>
                 <h3>{meal.name}</h3>
-                <div className="item-nutrition"><strong>{Math.round(food.calories)}<small> kcal</small></strong><span>{food.protein.toFixed(1)}g <small>protein</small></span><span>{food.carbs.toFixed(1)}g <small>carbs</small></span><span>{food.fat.toFixed(1)}g <small>fat</small></span></div>
+                <div className="item-nutrition"><strong title={food.energyMacroMismatch ? "* Label calories and macros differ by more than 10%; both values are retained." : undefined}>{Math.round(food.calories)}{food.energyMacroMismatch ? "*" : ""}<small> kcal</small></strong><span>{food.protein.toFixed(1)}g <small>protein</small></span><span>{food.carbs.toFixed(1)}g <small>carbs</small></span><span>{food.fat.toFixed(1)}g <small>fat</small></span></div>
                 <div className="item-card-actions"><button className="text-button" onClick={() => onEditMeal(meal)}>Edit</button><button className="text-button" onClick={() => onCopyMeal(meal)}>Copy</button><button className="text-button danger" onClick={() => onDeleteMeal(meal)} aria-label={`Delete the meal ${meal.name}`}>Delete</button><button className="button primary" onClick={() => onPlanFood(food)}>＋ Plan this</button></div>
               </article>
             ))}
@@ -984,7 +1020,7 @@ function MealsView({ onRecipe, planned, catalog, userMeals, onPlan, onPlanFood, 
               <article className="own-meal-card surface-card" key={food.id}>
                 <div className="item-card-head"><span className="owned-tag ready">Ready meal</span><small>{food.availability}</small></div>
                 <h3>{foodLabel(food)}</h3>
-                <div className="item-nutrition"><strong>{Math.round(food.calories)}<small> kcal</small></strong><span>{food.protein}g <small>protein</small></span><span>{food.carbs}g <small>carbs</small></span><span>{food.fat}g <small>fat</small></span></div>
+                <div className="item-nutrition"><strong title={food.energyMacroMismatch ? "* Label calories and macros differ by more than 10%; both values are retained." : undefined}>{Math.round(food.calories)}{food.energyMacroMismatch ? "*" : ""}<small> kcal</small></strong><span>{food.protein}g <small>protein</small></span><span>{food.carbs}g <small>carbs</small></span><span>{food.fat}g <small>fat</small></span></div>
                 <div className="item-card-actions"><small className="prepared-note">Also under Items</small><button className="button primary" onClick={() => onPlanFood(food)}>＋ Plan this</button></div>
               </article>
             ))}
@@ -1002,8 +1038,7 @@ function MealsView({ onRecipe, planned, catalog, userMeals, onPlan, onPlanFood, 
 function withComponentAmount(items: TrayItem[], key: string, amount: number): TrayItem[] {
   return items.map((item) => {
     if (item.key !== key) return item;
-    const step = item.food.unit === "g" || item.food.unit === "ml" ? 5 : item.food.unit === "piece" ? 1 : 0.25;
-    const safe = Math.min(getQuantityLimit(item.food.unit), Math.max(step, Number((Number.isFinite(amount) ? amount : step).toFixed(2))));
+    const safe = clampQuantityForUnit(item.food.unit, amount);
     return { ...item, food: scaleNutritionForUnit(item.food, safe, item.food.unit) };
   });
 }
@@ -1048,7 +1083,7 @@ function MealComposer({ name, onNameChange, items, onItemsChange, editableAmount
               <span>{editableAmounts ? null : <b>{item.food.amount} {item.food.unit}</b>}{foodLabel(item.food)}</span>
               {editableAmounts ? (
                 <label>
-                  <input type="number" min="0.01" max={getQuantityLimit(item.food.unit)} step={item.food.unit === "g" || item.food.unit === "ml" ? 5 : item.food.unit === "piece" ? 1 : 0.25} value={item.food.amount} onChange={(event) => onItemsChange(withComponentAmount(items, item.key, Number(event.target.value)))} aria-label={`${item.food.name} amount`} />
+                  <input type="number" min="0.01" max={getQuantityLimit(item.food.unit)} step="0.01" value={item.food.amount} onChange={(event) => onItemsChange(withComponentAmount(items, item.key, Number(event.target.value)))} aria-label={`${item.food.name} amount`} />
                   <b>{item.food.unit}</b>
                 </label>
               ) : null}
@@ -1074,6 +1109,7 @@ function PlanMealBuilder({ initial, copying = false, catalog, dayKey, onClose, o
   onClose: () => void;
   onSave: (meal: UserMeal) => void;
 }) {
+  const dialogRef = useDialogKeyboard(true, onClose);
   const creating = initial === null || copying;
   const [name, setName] = useState(initial ? (copying ? `${initial.name.slice(0, Math.max(0, MAX_MEAL_NAME_LENGTH - 5))} copy` : initial.name) : "");
   const [items, setItems] = useState<TrayItem[]>(() => (initial ? initial.components.map((food, index) => ({ key: `saved-${index}-${food.id}`, food: { ...food } })) : []));
@@ -1089,7 +1125,7 @@ function PlanMealBuilder({ initial, copying = false, catalog, dayKey, onClose, o
 
   return (
     <div className="dialog-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}>
-      <section className="food-dialog plan-meal-dialog" role="dialog" aria-modal="true" aria-labelledby="plan-meal-title">
+      <section ref={dialogRef} className="food-dialog plan-meal-dialog" role="dialog" aria-modal="true" aria-labelledby="plan-meal-title" tabIndex={-1}>
         <header>
           <div><span className="eyebrow">Plan · Meals</span><h2 id="plan-meal-title">{copying ? "Copy meal" : creating ? "Build a meal" : "Edit meal"}</h2></div>
           <button className="close-button" onClick={onClose} aria-label="Close meal builder">×</button>
@@ -1355,20 +1391,21 @@ function FoodDetailsEditor({ profileId, draft, setDraft, draftIsNew, saveToLibra
 
 function MealEditor({ meal, catalog, onChange, onLog, buttonLabel, disabled = false }: { meal: UserMeal; catalog: Food[]; onChange: (meal: UserMeal) => void; onLog: () => void; buttonLabel: string; disabled?: boolean }) {
   const totals = userMealTotals(meal);
+  const recipeServing = recipes.find((recipe) => meal.id === `builtin-meal-${recipe.id}`)?.serving;
   const [search, setSearch] = useState("");
   const choices = search.trim() ? getShownSingleItems(catalog, "all", search).slice(0, 6) : [];
   const updateAmount = (index: number, amount: number) => {
     const component = meal.components[index];
     if (!component) return;
-    const step = component.unit === "g" || component.unit === "ml" ? 5 : component.unit === "piece" ? 1 : 0.25;
-    const safeAmount = Math.min(getQuantityLimit(component.unit), Math.max(step, Number((Number.isFinite(amount) ? amount : step).toFixed(2))));
+    const safeAmount = clampQuantityForUnit(component.unit, amount);
     onChange({ ...meal, components: meal.components.map((food, foodIndex) => foodIndex === index ? scaleNutritionForUnit(food, safeAmount, food.unit) : food) });
   };
   return <aside className="quantity-editor dark-card meal-editor">
     <span className="eyebrow bright">Meal</span>
-    <label className="meal-name-field"><span>Meal name for today</span><input value={meal.name} maxLength={MAX_MEAL_NAME_LENGTH} onChange={(event) => onChange({ ...meal, name: event.target.value })} /></label>
+    <label className="meal-name-field"><span>Meal name for this entry</span><input value={meal.name} maxLength={MAX_MEAL_NAME_LENGTH} onChange={(event) => onChange({ ...meal, name: event.target.value })} /></label>
+    {recipeServing ? <p>Recipe nutrition and these ingredient amounts are for {recipeServing}; the full cooked batch may serve more.</p> : null}
     <p>Rename, resize, add, or remove anything here. Your reusable saved Meal stays unchanged.</p>
-    <div className="meal-component-editor">{meal.components.map((component, index) => <div className="meal-component-row" key={`${component.id}-${index}`}><span><strong>{foodLabel(component)}</strong><small>{Math.round(component.calories)} kcal</small></span><label><input type="number" min="0.01" max={getQuantityLimit(component.unit)} step={component.unit === "g" || component.unit === "ml" ? 5 : component.unit === "piece" ? 1 : 0.25} value={component.amount} onChange={(event) => updateAmount(index, Number(event.target.value))} aria-label={`${component.name} amount`} /><b>{component.unit}</b></label><button onClick={() => onChange({ ...meal, components: meal.components.filter((_, componentIndex) => componentIndex !== index) })} aria-label={`Remove ${component.name} from this meal`}>×</button></div>)}</div>
+    <div className="meal-component-editor">{meal.components.map((component, index) => <div className="meal-component-row" key={`${component.id}-${index}`}><span><strong>{foodLabel(component)}</strong><small>{Math.round(component.calories)} kcal</small></span><label><input type="number" min="0.01" max={getQuantityLimit(component.unit)} step="0.01" value={component.amount} onChange={(event) => updateAmount(index, Number(event.target.value))} aria-label={`${component.name} amount`} /><b>{component.unit}</b></label><button onClick={() => onChange({ ...meal, components: meal.components.filter((_, componentIndex) => componentIndex !== index) })} aria-label={`Remove ${component.name} from this meal`}>×</button></div>)}</div>
     {meal.components.length < MAX_MEAL_COMPONENTS ? <><div className="component-search"><span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Add an item for today…" aria-label="Search items to add to this one-off meal" /></div>{choices.length ? <div className="component-choices">{choices.map((food) => <button key={food.id} onClick={() => { onChange({ ...meal, components: [...meal.components, cloneNutritionItem(food)] }); setSearch(""); }}><span>{foodLabel(food)}</span><small>{Math.round(food.calories)} kcal / {food.amount} {food.unit}</small><b>＋</b></button>)}</div> : null}</> : <small className="meal-composer-hint">This Meal already has its maximum of {MAX_MEAL_COMPONENTS} items.</small>}
     <div className="meal-total"><strong>{Math.round(totals.calories)} kcal</strong><span>{totals.protein.toFixed(1)}P · {totals.carbs.toFixed(1)}C · {totals.fat.toFixed(1)}F</span></div>
     {!isUserMealNameValid(meal.name) && meal.name.trim() ? <small className="meal-composer-hint warn">Give this Meal a name of {MAX_MEAL_NAME_LENGTH} characters or fewer.</small> : null}
@@ -1488,6 +1525,7 @@ function PhotoAttachControl({ profileId, logId, initialMeta, discardIfUncommitte
 }
 
 function FoodDialog({ initialFood, initialMeal, editing, editingLogId, catalog, meals: mealOptions, dayKey, profileId, photoIndex, onClose, onAdd, onAddMeal, onSaveFood, onSaveMeal, onPhotoChange }: { initialFood: Food | null; initialMeal: UserMeal | null; editing: boolean; editingLogId: string | null; catalog: Food[]; meals: UserMeal[]; dayKey: string; profileId: string; photoIndex: PhotoIndex; onClose: () => void; onAdd: (food: Food, logId?: string) => void; onAddMeal: (meal: UserMeal, logId?: string) => void; onSaveFood: (food: Food) => void; onSaveMeal: (meal: UserMeal) => void; onPhotoChange: (logId: string, meta: LogPhotoMeta | null) => void }) {
+  const dialogRef = useDialogKeyboard(true, onClose);
   /** A new id is minted after every add, so several foods logged in one open dialog never collapse into one synced row. */
   const [pendingLogId, setPendingLogId] = useState(() => (editing ? null : freshUnique()));
   const activeLogId = editing ? editingLogId : pendingLogId;
@@ -1510,14 +1548,14 @@ function FoodDialog({ initialFood, initialMeal, editing, editingLogId, catalog, 
   const [saveToLibrary, setSaveToLibrary] = useState(true);
   const [draft, setDraft] = useState<Food>(initial ?? blankFood());
   const [editedFood, setEditedFood] = useState<Food | null>(null);
-  const dialogCatalog = catalog.map((food) => {
+  const dialogCatalog = [...catalog, ...(editing && initialFood && !catalog.some((food) => food.id === initialFood.id) ? [foodAtBasis(initialFood)] : [])].map((food) => {
     if (editedFood?.id === food.id) return editedFood;
     if (editing && initialFood?.id === food.id) return foodAtBasis(initialFood);
     return food;
   });
   const shownItems = getShownSingleItems(dialogCatalog, itemKind, search);
   const selected = shownItems.find((food) => food.id === selectedId) ?? null;
-  const shownMeals = mealOptions.filter((meal) => {
+  const shownMeals = [...mealOptions, ...(initialMeal && !mealOptions.some((meal) => meal.id === initialMeal.id) ? [initialMeal] : [])].filter((meal) => {
     const query = search.trim().toLowerCase();
     return !query || [meal.name, ...meal.components.flatMap((food) => [food.name, food.brand, food.variant])].join(" ").toLowerCase().includes(query);
   });
@@ -1624,14 +1662,14 @@ function FoodDialog({ initialFood, initialMeal, editing, editingLogId, catalog, 
   };
   return (
     <div className="dialog-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) close(); }}>
-      <section className="food-dialog" role="dialog" aria-modal="true" aria-labelledby="log-food-title">
-        <header><div><span className="eyebrow">Track</span><h2 id="log-food-title">{editing ? "Edit logged food" : "Log food"}</h2></div><button className="close-button" onClick={close} aria-label="Close food logger">×</button></header>
+      <section ref={dialogRef} className="food-dialog" role="dialog" aria-modal="true" aria-labelledby="log-food-title" tabIndex={-1}>
+        <header><div><span className="eyebrow">Track · {dayKey}</span><h2 id="log-food-title">{editing ? "Edit logged food" : "Log food"}</h2></div><button className="close-button" onClick={close} aria-label="Close food logger">×</button></header>
         {!editing ? <div className="logging-mode-switch" aria-label="Food type"><button className={mode === "items" ? "active" : ""} onClick={() => { setMode("items"); setBuildingMeal(false); setSearch(""); setDetailsOpen(false); }}>Single Items</button><button className={mode === "meals" ? "active" : ""} onClick={() => { setMode("meals"); setBuildingMeal(false); setSearch(""); setDetailsOpen(false); }}>Meals</button></div> : null}
-        <div className="dialog-search"><span>⌕</span><input autoFocus value={search} onChange={(event) => setSearch(event.target.value)} placeholder={mode === "meals" && !buildingMeal ? "Search saved Meals" : "Search Single Items"} /></div>
+        <div className="dialog-search"><span>⌕</span><input data-initial-focus aria-label="Search foods or meals" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={mode === "meals" && !buildingMeal ? "Search saved Meals" : "Search Single Items"} /></div>
         {mode === "items" || buildingMeal ? <div className="single-item-filters" aria-label="Single Item filters"><button className={itemKind === "all" ? "active" : ""} onClick={() => setItemKind("all")}>All</button>{(["packaged", "ingredient", "ordered-food"] as SingleItemKind[]).map((kind) => <button className={itemKind === kind ? "active" : ""} onClick={() => setItemKind(kind)} key={kind}>{singleItemKindLabel(kind)}</button>)}</div> : null}
         <div className="food-dialog-body">
-          <div className="food-results">{mode === "meals" && !buildingMeal ? <>{editing ? null : <button className="create-food-row" onClick={() => { setBuildingMeal(true); setSearch(""); setMealName(""); setMealLines([]); }}><span className="food-thumb icon create" aria-hidden="true">＋</span><span><strong>Create a Meal</strong><small>Group one or more Single Items for quick logging</small></span></button>}{shownMeals.map((meal) => { const totals = userMealTotals(meal); return <button className={visibleMealDraft?.id === meal.id ? "selected" : ""} key={meal.id} onClick={() => setMealDraft(cloneUserMeal(meal))}><span className="food-thumb icon meal" aria-hidden="true"><FoodIcon name="meal" /></span><span><strong>{meal.name}</strong><small>{meal.components.length} item{meal.components.length === 1 ? "" : "s"}</small></span><span><b>{Math.round(totals.calories)}</b><small>kcal</small></span><i>→</i></button>; })}{shownMeals.length === 0 ? <div className="food-results-empty"><strong>No Meal found</strong><span>Create one from your Single Items.</span></div> : null}</> : <>{editing ? null : <button className="create-food-row" onClick={startCreate}><span className="food-thumb icon create" aria-hidden="true">＋</span><span><strong>{search.trim() ? `Add “${search.trim()}” as a new Single Item` : "Add a new Single Item"}</strong><small>Packaged Food, Open Ingredient, or Ordered Food</small></span></button>}{shownItems.map((food) => <button className={selected?.id === food.id ? "selected" : ""} key={food.id} onClick={() => chooseFood(food)}><FoodThumb food={food} /><span><strong>{foodLabel(food)}</strong><small>{singleItemKindLabel(getSingleItemKind(food))} · {food.amount} {food.unit}</small></span><span><b>{Math.round(food.calories)}</b><small>kcal</small></span><i>→</i></button>)}{shownItems.length === 0 ? <div className="food-results-empty"><strong>No match yet</strong><span>Add it as a new Single Item without leaving this flow.</span></div> : null}</>}</div>
-          {mode === "meals" && !buildingMeal ? (visibleMealDraft ? <MealEditor meal={visibleMealDraft} catalog={catalog} onChange={setMealDraft} onLog={() => { logMeal(visibleMealDraft); close(); }} buttonLabel={editing ? "Update today’s Meal" : "Log this Meal"} disabled={photoBusy} /> : <aside className="quantity-editor quantity-editor-empty dark-card"><span className="eyebrow bright">Meal</span><h3>{search.trim() ? "No Meal selected" : "Choose a Meal"}</h3><p>{search.trim() ? "Try a different Meal name or create a new one." : "Your saved Meals will appear here."}</p></aside>) : <aside className={`quantity-editor dark-card ${detailsOpen ? "details-mode" : ""} ${buildingMeal ? "meal-builder-mode" : ""}`}>
+          <div className="food-results">{mode === "meals" && !buildingMeal ? <>{editing ? null : <button className="create-food-row" onClick={() => { setBuildingMeal(true); setSearch(""); setMealName(""); setMealLines([]); }}><span className="food-thumb icon create" aria-hidden="true">＋</span><span><strong>Create a Meal</strong><small>Group one or more Single Items for quick logging</small></span></button>}{shownMeals.map((meal) => { const totals = userMealTotals(meal); return <button className={visibleMealDraft?.id === meal.id ? "selected" : ""} key={meal.id} onClick={() => setMealDraft(cloneUserMeal(meal))}><span className="food-thumb icon meal" aria-hidden="true"><FoodIcon name="meal" /></span><span><strong>{meal.name}</strong><small>{meal.components.length} item{meal.components.length === 1 ? "" : "s"}</small></span><span><b>{Math.round(totals.calories)}</b><small>kcal</small></span><i>→</i></button>; })}{shownMeals.length === 0 ? <div className="food-results-empty"><strong>No Meal found</strong><span>Create one from your Single Items.</span></div> : null}</> : <>{editing ? null : <button className="create-food-row" onClick={startCreate}><span className="food-thumb icon create" aria-hidden="true">＋</span><span><strong>{search.trim() ? `Add “${search.trim()}” as a new Single Item` : "Add a new Single Item"}</strong><small>Packaged Food, Open Ingredient, or Ordered Food</small></span></button>}{shownItems.map((food) => <button className={selected?.id === food.id ? "selected" : ""} key={food.id} onClick={() => chooseFood(food)}><FoodThumb food={food} /><span><strong>{foodLabel(food)}</strong><small>{singleItemKindLabel(getSingleItemKind(food))} · {food.amount} {food.unit}</small></span><span><b>{Math.round(food.calories)}{food.energyMacroMismatch ? "*" : ""}</b><small>kcal</small></span><i>→</i></button>)}{shownItems.length === 0 ? <div className="food-results-empty"><strong>No match yet</strong><span>Add it as a new Single Item without leaving this flow.</span></div> : null}</>}</div>
+          {mode === "meals" && !buildingMeal ? (visibleMealDraft ? <MealEditor meal={visibleMealDraft} catalog={catalog} onChange={setMealDraft} onLog={() => { logMeal(visibleMealDraft); close(); }} buttonLabel={editing ? "Update this Meal" : "Log this Meal"} disabled={photoBusy} /> : <aside className="quantity-editor quantity-editor-empty dark-card"><span className="eyebrow bright">Meal</span><h3>{search.trim() ? "No Meal selected" : "Choose a Meal"}</h3><p>{search.trim() ? "Try a different Meal name or create a new one." : "Your saved Meals will appear here."}</p></aside>) : <aside className={`quantity-editor dark-card ${detailsOpen ? "details-mode" : ""} ${buildingMeal ? "meal-builder-mode" : ""}`}>
             {detailsOpen ? <FoodDetailsEditor profileId={profileId} draft={draft} setDraft={setDraft} draftIsNew={draftIsNew} saveToLibrary={saveToLibrary} setSaveToLibrary={setSaveToLibrary} onCancel={() => { setDetailsOpen(false); setDraftIsNew(false); }} onSave={saveDetails} submitLabel={draftIsNew ? buildingMeal ? "Create & add to Meal" : "Create & log it" : "Save changes"} /> : selected && scaled ? <>
             <span className="eyebrow bright">Single Item</span><h3>{foodLabel(selected)}</h3><p>Choose weight, volume, or a natural unit. Nutrition stays on the same evidence-backed basis.</p>
             <label className="logging-unit-field"><span>Log by</span><select aria-label={`${selected.name} logging unit`} value={loggingUnit} onChange={(event) => { const unit = event.target.value as NutritionUnit; setLoggingUnit(unit); setQuantity(unit === (selected.basis?.unit ?? selected.unit) ? (selected.basis?.amount ?? selected.amount) : 1); }}>{getLoggingUnits(selected).map((unit) => <option value={unit} key={unit}>{unit === (selected.basis?.unit ?? selected.unit) ? unit : `${unit} · ${getLoggingUnitLabel(selected, unit)}`}</option>)}</select></label>
@@ -1643,11 +1681,12 @@ function FoodDialog({ initialFood, initialMeal, editing, editingLogId, catalog, 
               const active = loggingUnit === packBasisUnit && quantity === pack.amount;
               return <button type="button" key={`${pack.label}-${pack.amount}`} className={active ? "active" : ""} aria-pressed={active} onClick={() => { setLoggingUnit(packBasisUnit); setQuantity(pack.amount); }}>{pack.label}</button>;
             })}</div> : null}
-            <div className="quantity-control"><button onClick={() => setQuantity((value) => Math.max(step, Number((value - step).toFixed(2))))} aria-label={`Decrease ${selected.name} quantity`}>−</button><label><input type="number" min={step} max={maxQuantity} step={step} value={quantity} onChange={(event) => setQuantity(Number(event.target.value))} aria-label={`${selected.name} quantity`} /><span>{loggingUnit}</span></label><button onClick={() => setQuantity((value) => Math.min(maxQuantity, Number((value + step).toFixed(2))))} aria-label={`Increase ${selected.name} quantity`}>＋</button></div>
+            <div className="quantity-control"><button onClick={() => setQuantity((value) => Math.max(0.01, Number((value - step).toFixed(2))))} aria-label={`Decrease ${selected.name} quantity`}>−</button><label><input type="number" min="0.01" max={maxQuantity} step="0.01" value={quantity} onChange={(event) => setQuantity(Number(event.target.value))} aria-label={`${selected.name} quantity`} /><span>{loggingUnit}</span></label><button onClick={() => setQuantity((value) => Math.min(maxQuantity, Number((value + step).toFixed(2))))} aria-label={`Increase ${selected.name} quantity`}>＋</button></div>
             <small className={`quantity-basis ${quantityValid ? "" : "error"}`}>{quantityValid ? `You are adding ${quantity} ${loggingUnit}${loggingUnit === basisUnit ? "" : ` = ${requestedBasisAmount} ${basisUnit}`} · nutrition basis ${labelBasis} ${basisUnit}` : `Enter more than 0 and no more than ${maxQuantity} ${loggingUnit}`}</small>
-            <div className="live-nutrition"><strong><b>{Math.round(scaled.calories)}</b><small>kcal</small></strong><span><b>{scaled.protein.toFixed(1)}g</b><small>protein</small></span><span><b>{scaled.carbs.toFixed(1)}g</b><small>carbs</small></span><span><b>{scaled.fat.toFixed(1)}g</b><small>fat</small></span><span><b>{scaled.fiberDeclared === false ? "—" : `${scaled.fiber.toFixed(1)}g`}</b><small>{scaled.fiberDeclared === false ? "fibre not declared" : "fibre"}</small></span></div>
+            <div className="live-nutrition"><strong title={selected.energyMacroMismatch ? "* Label calories and macros differ by more than 10%; both values are retained." : undefined}><b>{Math.round(scaled.calories)}{selected.energyMacroMismatch ? "*" : ""}</b><small>kcal</small></strong><span><b>{scaled.protein.toFixed(1)}g</b><small>protein</small></span><span><b>{scaled.carbs.toFixed(1)}g</b><small>carbs</small></span><span><b>{scaled.fat.toFixed(1)}g</b><small>fat</small></span><span><b>{scaled.fiberDeclared === false ? "—" : `${scaled.fiber.toFixed(1)}g`}</b><small>{scaled.fiberDeclared === false ? "fibre not declared" : "fibre"}</small></span></div>
             <button className="edit-food-button" onClick={openDetails}>✎ Edit name, serving & nutrition</button>
             {selected.source.url ? <a href={selected.source.url} target="_blank" rel="noreferrer">{selected.source.label} ↗</a> : <span className="personal-source">{selected.source.label}</span>}
+            {selected.energyMacroMismatch ? <small className="energy-mismatch-note">* Label calories and macros differ by more than 10%; both values are retained.</small> : null}
             <button className={`button ${buildingMeal ? "outline-light" : "lime"} full add-food-button`} disabled={!quantityValid || (!buildingMeal && photoBusy)} onClick={() => buildingMeal ? addMealLine() : logSingleItem(scaled)}>{buildingMeal ? `＋ Add ${quantity} ${loggingUnit} to Meal` : `${editing ? "Update" : "Add"} ${quantity} ${loggingUnit} · ${Math.round(scaled.calories)} kcal`}</button>
             </> : <div className="quantity-editor-empty"><span className="eyebrow bright">Single Item</span><h3>{search.trim() ? "No item selected" : "Choose an item"}</h3><p>Use the add-new action when search has no match.</p></div>}
             {buildingMeal && !detailsOpen ? <MealComposer name={mealName} onNameChange={setMealName} items={mealLines} onItemsChange={setMealLines} emptyHint="Add Single Items one by one. Nothing is logged until you save the Meal." submitLabel="Save & log Meal" submitDisabled={photoBusy} onSubmit={saveBuiltMeal} /> : null}
@@ -1661,13 +1700,14 @@ function FoodDialog({ initialFood, initialMeal, editing, editingLogId, catalog, 
 }
 
 function RecipeDrawer({ recipe, onClose, onPlan }: { recipe: Recipe | null; onClose: () => void; onPlan: (recipe: Recipe) => void }) {
+  const dialogRef = useDialogKeyboard(recipe !== null, onClose);
   if (!recipe) return null;
   return (
     <div className="dialog-backdrop drawer-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}>
-      <aside className="recipe-drawer" role="dialog" aria-modal="true" aria-labelledby="recipe-title">
+      <aside ref={dialogRef} className="recipe-drawer" role="dialog" aria-modal="true" aria-labelledby="recipe-title" tabIndex={-1}>
         <button className="close-button" onClick={onClose} aria-label="Close recipe">×</button>
         <div className={`drawer-art ${recipe.art}`}><span>{recipe.time}</span><b>{recipe.protein}g protein</b></div>
-        <div className="drawer-copy"><div className="recipe-tags">{recipe.tags.map((tag) => <span key={tag}>{tag}</span>)}</div><h2 id="recipe-title">{recipe.name}</h2><p>{recipe.description}</p>
+        <div className="drawer-copy"><div className="recipe-tags">{recipe.tags.map((tag) => <span key={tag}>{tag}</span>)}</div><h2 id="recipe-title">{recipe.name}</h2><p>{recipe.description}</p><p className="recipe-serving">Nutrition below is for {recipe.serving}. Ingredients and method may make more than one serving.</p>
           <div className="drawer-macros"><span><strong>{recipe.calories}</strong><small>kcal</small></span><span><strong>{recipe.protein}g</strong><small>protein</small></span><span><strong>{recipe.carbs}g</strong><small>carbs</small></span><span><strong>{recipe.fat}g</strong><small>fat</small></span><span><strong>{recipe.fiber}g</strong><small>fibre</small></span></div>
           <section><span className="eyebrow">Ingredients</span>{recipe.ingredients.map((ingredient) => <div className="ingredient" key={ingredient}><i>✓</i><span>{ingredient}</span></div>)}</section>
           <section className="recipe-method"><span className="eyebrow">Method</span>{recipe.method.map((step, index) => <div className="ingredient" key={step}><i>{index + 1}</i><span>{step}</span></div>)}</section>
@@ -1702,6 +1742,7 @@ function SettingsPanel({ state, dayKey, onClose, onImport, onClearAll, profiles,
   onImport: (restored: SavedNutritionState, filename: string) => void;
   onClearAll: () => void;
 }) {
+  const dialogRef = useDialogKeyboard(true, onClose);
   const [error, setError] = useState("");
   const [confirmText, setConfirmText] = useState("");
   const [clearing, setClearing] = useState(false);
@@ -1736,7 +1777,7 @@ function SettingsPanel({ state, dayKey, onClose, onImport, onClearAll, profiles,
 
   return (
     <div className="dialog-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}>
-      <section className="food-dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <section ref={dialogRef} className="food-dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabIndex={-1}>
         <header>
           <div><span className="eyebrow">Nourish</span><h2 id="settings-title">Your data</h2></div>
           <button className="close-button" onClick={onClose} aria-label="Close settings">×</button>
@@ -1891,6 +1932,7 @@ function NourishApp() {
   const [foodDialogSelection, setFoodDialogSelection] = useState<Food | null>(null);
   const [foodDialogMealSelection, setFoodDialogMealSelection] = useState<UserMeal | null>(null);
   const [editingFoodIndex, setEditingFoodIndex] = useState<number | null>(null);
+  const [loggingDayKey, setLoggingDayKey] = useState(clock.dayKey);
   const [recipe, setRecipe] = useState<Recipe | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** Non-null while Plan’s food editor is open; `initial` null means creating. */
@@ -2044,12 +2086,24 @@ function NourishApp() {
       }
       const pulled = await pullDiary(profileId, savedRef.current);
       if (cancelled) return;
-      if (pulled.state) {
-        setSaved(pulled.state);
-        revisionRef.current = pulled.revision ?? 0;
+      // A GET may have started before the user logged another food. Reconcile
+      // against the latest diary at apply time, never the copy captured at request start.
+      const reconciled = reconcilePulledDiary(savedRef.current, pulled);
+      if (reconciled.state) {
+        const unchanged = stringifySavedNutritionState(reconciled.state) === stringifySavedNutritionState(savedRef.current);
+        if (!unchanged) {
+          savedRef.current = reconciled.state;
+          setSaved((current) => reconcilePulledDiary(current, pulled).state ?? current);
+        }
+        revisionRef.current = reconciled.revision ?? 0;
+        if (unchanged && pulled.remoteState !== null && pulled.remoteState !== undefined && lastPushedRef.current === savedRef.current) {
+          setSyncStatus("synced");
+          if (pulled.photos) setPhotoIndex(pulled.photos);
+          return;
+        }
       }
       if (pulled.photos) setPhotoIndex(pulled.photos);
-      setSyncStatus(pulled.status);
+      setSyncStatus(reconciled.status);
     })();
     return () => { cancelled = true; };
   }, [storageLoaded, loadedProfile, profileId, syncRetry]);
@@ -2064,6 +2118,11 @@ function NourishApp() {
     const timer = window.setTimeout(() => setSyncRetry((attempt) => attempt + 1), 10_000);
     return () => window.clearTimeout(timer);
   }, [syncStatus, storageLoaded, loadedProfile, profileId, syncRetry]);
+  useEffect(() => {
+    if (!storageLoaded || loadedProfile !== profileId || syncStatus !== "synced") return;
+    const timer = window.setInterval(() => setSyncRetry((attempt) => attempt + 1), 60_000);
+    return () => window.clearInterval(timer);
+  }, [syncStatus, storageLoaded, loadedProfile, profileId]);
   useEffect(() => {
     // Pure external-system sync: the diary is the source of truth and this mirrors it to
     // storage. Only today's slice is ever rewritten, so earlier days survive midnight.
@@ -2092,7 +2151,7 @@ function NourishApp() {
   useEffect(() => {
     savedRef.current = saved;
     // Nothing to send, and no diary database to send it to, are both normal.
-    if (!storageLoaded || loadedProfile !== profileId || profiles === null || lastPushedRef.current === saved) return;
+    if (!storageLoaded || loadedProfile !== profileId || profiles === null || syncStatus === "missing-profile" || lastPushedRef.current === saved) return;
     if (pushTimer.current !== null) window.clearTimeout(pushTimer.current);
     let cancelled = false;
     pushTimer.current = window.setTimeout(() => {
@@ -2103,13 +2162,17 @@ function NourishApp() {
         const result = await pushDiary(profileId, outgoing, revisionRef.current);
         if (cancelled) return;
         if (result.revision !== undefined) revisionRef.current = result.revision;
+        const reconciled = reconcilePushedDiary(savedRef.current, result);
         // Only the host's success response proves this exact object is durable.
         // Offline/error/conflict results deliberately stay dirty for the retry effect.
         if (result.status === "synced") lastPushedRef.current = result.state ?? outgoing;
         // A merge that came back from a conflict has to be adopted, or this device
         // keeps arguing with a server that has already moved past it.
-        if (result.state && result.state !== outgoing) setSaved(result.state);
-        setSyncStatus(result.status);
+        if (reconciled.state && stringifySavedNutritionState(reconciled.state) !== stringifySavedNutritionState(savedRef.current)) {
+          savedRef.current = reconciled.state;
+          setSaved((current) => reconcilePushedDiary(current, result).state ?? current);
+        }
+        setSyncStatus(reconciled.status);
       })();
     }, 1200);
     return () => {
@@ -2172,7 +2235,7 @@ function NourishApp() {
     if (timer !== undefined) window.clearTimeout(timer);
     logPhotoCleanupTimers.current.delete(logId);
   };
-  const planned = restorePlanEntries(saved, foodCatalog);
+  const planned = restorePlanEntries(saved, [...foodCatalog, ...saved.userMeals.map((meal) => userMealToNutritionItem(meal))]);
   const totals = sumLoggedNutrition(extras, { calories: 0, protein: 0, carbs: 0, fat: 0 });
   const calories = totals.calories;
   const macros = { protein: totals.protein, carbs: totals.carbs, fat: totals.fat };
@@ -2184,11 +2247,11 @@ function NourishApp() {
     setSaved((current) => ({ ...current, targets: { ...next, updatedAt: nextTargetEditTime(current.targets?.updatedAt) } }));
     notify("Daily targets updated · saving to the Mac Mini…");
   };
-  const setTodayLogs = (update: (logs: SavedLogEntry[]) => SavedLogEntry[]) => {
-    setSaved((current) => withDayLogs(current, clock.dayKey, update(logsForDay(current, clock.dayKey))));
+  const setDayLogs = (dayKey: string, update: (logs: SavedLogEntry[]) => SavedLogEntry[]) => {
+    setSaved((current) => withDayLogs(current, dayKey, update(logsForDay(current, dayKey))));
   };
   const setPlanned = (update: (entries: PlannedEntry[]) => PlannedEntry[]) => {
-    setSaved((current) => ({ ...current, planned: update(restorePlanEntries(current, mergeFoodCatalog(baseLogFoods, current.customFoods))).map((entry) => ({ id: entry.id, kind: entry.kind })) }));
+    setSaved((current) => ({ ...current, planned: update(restorePlanEntries(current, [...mergeFoodCatalog(baseLogFoods, current.customFoods), ...current.userMeals.map((meal) => userMealToNutritionItem(meal))])).map((entry) => ({ id: entry.id, kind: entry.kind })) }));
   };
 
   const saveCustomFood = (food: Food) => {
@@ -2233,15 +2296,20 @@ function NourishApp() {
 
   const nav = area === "track" ? trackNav : planNav;
   const activeView = area === "track" ? trackView : planView;
+  const dialogEntries = loggingDayKey === clock.dayKey ? entries : restoreDayEntries(saved, loggingDayKey, foodCatalog);
   const addFood = (food: Food, logId?: string) => {
     const isEdit = editingFoodIndex !== null;
-    if (wouldDropOldestDay(saved, clock.dayKey)) notify(`Diary is full at ${MAX_STORED_DAYS} days — the oldest day will be removed`);
-    const editLogIndex = isEdit && editingFoodIndex !== null ? entries[editingFoodIndex]?.logIndex : undefined;
+    if (wouldDropOldestDay(saved, loggingDayKey)) {
+      notify(`Diary has reached ${MAX_STORED_DAYS} days. No food was added; export a backup before making room.`, 8000);
+      if (logId) void deleteLogPhoto(profileId, logId).then((removed) => { if (removed) updatePhotoIndex(logId, null); });
+      return;
+    }
+    const editLogIndex = isEdit && editingFoodIndex !== null ? dialogEntries[editingFoodIndex]?.logIndex : undefined;
     // A stable logId is what a photo attached in the dialog is keyed by, so it must
     // survive onto the actual saved entry — never be left to withLogIds to backfill later.
-    const finalLogId = logId ?? (isEdit ? entries[editingFoodIndex ?? -1]?.logId : undefined) ?? freshUnique();
+    const finalLogId = logId ?? (isEdit ? dialogEntries[editingFoodIndex ?? -1]?.logId : undefined) ?? freshUnique();
     const entry: SavedLogEntry = { ...foodToLogEntry(food), logId: finalLogId };
-    setTodayLogs((logs) => isEdit ? logs.map((current, index) => index === editLogIndex ? entry : current) : [...logs, entry]);
+    setDayLogs(loggingDayKey, (logs) => isEdit ? logs.map((current, index) => index === editLogIndex ? entry : current) : [...logs, entry]);
     // An edit is finished when it is applied. A new entry is not: a real plate is several
     // foods, so the logger stays open and KP closes it when the meal is fully recorded.
     if (isEdit) {
@@ -2250,22 +2318,26 @@ function NourishApp() {
       setFoodDialogMealSelection(null);
       setEditingFoodIndex(null);
     }
-    notify(`${food.name} ${isEdit ? "updated" : "added"} · ${Math.round(food.calories)} kcal`);
+    notify(`${food.name} ${isEdit ? "updated" : "added"} to ${loggingDayKey} · ${Math.round(food.calories)} kcal`);
   };
   const addMeal = (meal: UserMeal, logId?: string) => {
     const isEdit = editingFoodIndex !== null;
-    if (wouldDropOldestDay(saved, clock.dayKey)) notify(`Diary is full at ${MAX_STORED_DAYS} days — the oldest day will be removed`);
-    const editLogIndex = isEdit && editingFoodIndex !== null ? entries[editingFoodIndex]?.logIndex : undefined;
-    const finalLogId = logId ?? (isEdit ? entries[editingFoodIndex ?? -1]?.logId : undefined) ?? freshUnique();
+    if (wouldDropOldestDay(saved, loggingDayKey)) {
+      notify(`Diary has reached ${MAX_STORED_DAYS} days. No meal was added; export a backup before making room.`, 8000);
+      if (logId) void deleteLogPhoto(profileId, logId).then((removed) => { if (removed) updatePhotoIndex(logId, null); });
+      return;
+    }
+    const editLogIndex = isEdit && editingFoodIndex !== null ? dialogEntries[editingFoodIndex]?.logIndex : undefined;
+    const finalLogId = logId ?? (isEdit ? dialogEntries[editingFoodIndex ?? -1]?.logId : undefined) ?? freshUnique();
     const entry: SavedLogEntry = { ...mealToLogEntry(meal, meal.id.startsWith("builtin-") ? "Reference" : "Personal"), logId: finalLogId };
-    setTodayLogs((logs) => isEdit ? logs.map((current, index) => index === editLogIndex ? entry : current) : [...logs, entry]);
+    setDayLogs(loggingDayKey, (logs) => isEdit ? logs.map((current, index) => index === editLogIndex ? entry : current) : [...logs, entry]);
     if (isEdit) {
       setFoodDialog(false);
       setFoodDialogSelection(null);
       setFoodDialogMealSelection(null);
       setEditingFoodIndex(null);
     }
-    notify(`${meal.name} ${isEdit ? "updated for today" : "added"} · ${Math.round(userMealTotals(meal).calories)} kcal`);
+    notify(`${meal.name} ${isEdit ? "updated" : "added"} on ${loggingDayKey} · ${Math.round(userMealTotals(meal).calories)} kcal`);
   };
   const saveUserMeal = (meal: UserMeal) => {
     setSaved((current) => ({ ...current, userMeals: upsertUserMeal(current.userMeals, meal) }));
@@ -2418,10 +2490,11 @@ function NourishApp() {
     setSettingsOpen(false);
     notify("Everything deleted. Nourish is back to a blank diary.", 8000);
   };
-  const openFoodLogger = (food: Food | null = null, editIndex: number | null = null, meal: UserMeal | null = null) => {
+  const openFoodLogger = (food: Food | null = null, editIndex: number | null = null, meal: UserMeal | null = null, dayKey = clock.dayKey) => {
     setFoodDialogSelection(food);
     setFoodDialogMealSelection(meal);
     setEditingFoodIndex(editIndex);
+    setLoggingDayKey(dayKey);
     setFoodDialog(true);
   };
   const addItemToPlan = (food: Food) => {
@@ -2446,8 +2519,8 @@ function NourishApp() {
   const renderContent = () => {
     if (area === "track") {
       if (trackView === "today") return <TodayView clock={clock} profileName={profileName} calories={calories} macros={macros} entries={entries} quickFoods={quickFoods} weights={saved.weights} hasCardIqImport={cardIqImport !== null} targets={targets} targetsAreDefaults={targetsAreDefaults} profileId={profileId} photoIndex={photoIndex} onLog={() => openFoodLogger()} onAdd={(food) => openFoodLogger(food)} onEdit={(index) => openFoodLogger(entries[index]?.food ?? null, index, entries[index]?.meal ?? null)} onDelete={deleteLoggedFood} onSaveWeight={saveWeight} onDeleteWeight={(date) => deleteRecord("weight", date, `The ${date} weigh-in`)} onOpenMeals={() => { setArea("plan"); setPlanView("meals"); window.scrollTo({ top: 0, behavior: "smooth" }); }} onSaveTargets={saveTargets} />;
-      if (trackView === "history") return <HistoryView history={history} clock={clock} targets={targets} entriesFor={(dayKey) => restoreDayEntries(saved, dayKey, foodCatalog)} profileId={profileId} photoIndex={photoIndex} onDeleteEntry={deleteLoggedEntry} onDeleteDay={(dayKey) => deleteRecord("day", dayKey, `${dayKey}`)} />;
-      if (trackView === "trends") return <TrendsView history={history} targets={targets} />;
+      if (trackView === "history") return <HistoryView history={history} clock={clock} targets={targets} targetsAreDefaults={targetsAreDefaults} entriesFor={(dayKey) => restoreDayEntries(saved, dayKey, foodCatalog)} profileId={profileId} photoIndex={photoIndex} onAddDay={(dayKey) => openFoodLogger(null, null, null, dayKey)} onEditEntry={(dayKey, entry) => openFoodLogger(entry.food, restoreDayEntries(saved, dayKey, foodCatalog).findIndex((candidate) => candidate.logIndex === entry.logIndex), entry.meal, dayKey)} onDeleteEntry={deleteLoggedEntry} onDeleteDay={(dayKey) => deleteRecord("day", dayKey, `${dayKey}`)} />;
+      if (trackView === "trends") return <TrendsView history={history} targets={targets} targetsAreDefaults={targetsAreDefaults} todayKey={clock.dayKey} />;
       return <PurchasesView cardIqImport={cardIqImport} purchaseLinks={purchaseLinks} onSaveLink={savePurchaseLink} onAdd={(food) => openFoodLogger(food)} onCreateFromPurchase={(name) => setPlanFoodEditor({ initial: null, initialName: name })} />;
     }
     if (planView === "items") return <ItemsView planned={planned} catalog={foodCatalog} onPlan={addItemToPlan} onRemove={removeFromPlan} onCreate={() => setPlanFoodEditor({ initial: null })} onEdit={(food) => setPlanFoodEditor({ initial: food })} onCopy={(food) => setPlanFoodEditor({ initial: food, copying: true })} onDelete={(food) => deleteRecord("customFood", food.id, foodLabel(food))} />;
@@ -2466,11 +2539,11 @@ function NourishApp() {
       <div className="mobile-subnav">{nav.map((item) => <button key={item.id} className={activeView === item.id ? "active" : ""} onClick={() => switchView(item.id)}>{item.label}</button>)}</div>
       <main className="workspace">
         {saveFailed ? <div className="save-warning" role="alert"><strong>Nourish cannot save to this browser.</strong><span>Anything you log now will be lost when you close the tab. This usually means private browsing or a full storage quota.</span></div> : null}
-        <div className={`persistence-status ${syncStatus}`} role="status" aria-live="polite"><i aria-hidden="true" /><span><strong>{describeSyncStatus(syncStatus, profileName)}</strong>{syncStatus === "synced" ? " Every change is stored outside app releases." : syncStatus === "syncing" ? " Your browser copy is already safe while this finishes." : syncStatus === "unknown" ? " Connecting to the durable diary…" : " Keep this tab open; Nourish retries automatically."}</span></div>
+        <div className={`persistence-status ${syncStatus}`} role="status" aria-live="polite"><i aria-hidden="true" /><span><strong>{describeSyncStatus(syncStatus, profileName)}</strong>{syncStatus === "synced" ? " Every change is stored outside app releases." : syncStatus === "syncing" || syncStatus === "pending" ? " Your browser copy is safe; waiting for the Mac Mini to confirm its copy." : syncStatus === "unknown" ? " Connecting to the durable diary…" : syncStatus === "missing-profile" ? " This diary remains in this browser. Open Settings to choose an existing person or create a new one; nothing here has been uploaded." : syncStatus === "capacity" ? " No record was silently dropped. Export a backup and review storage before adding more." : " Keep this tab open; Nourish retries automatically."}</span>{syncStatus === "missing-profile" || syncStatus === "capacity" ? <button className="text-button inline" onClick={() => setSettingsOpen(true)}>Open Settings</button> : null}</div>
         {renderContent()}
       </main>
       {area === "track" ? <button className="mobile-log-button" onClick={() => openFoodLogger()}>＋ Log food</button> : null}
-      {foodDialog ? <FoodDialog initialFood={foodDialogSelection} initialMeal={foodDialogMealSelection} editing={editingFoodIndex !== null} editingLogId={editingFoodIndex !== null ? entries[editingFoodIndex]?.logId ?? null : null} catalog={foodCatalog} meals={logMeals} dayKey={clock.dayKey} profileId={profileId} photoIndex={photoIndex} onClose={() => { setFoodDialog(false); setFoodDialogSelection(null); setFoodDialogMealSelection(null); setEditingFoodIndex(null); }} onAdd={addFood} onAddMeal={addMeal} onSaveFood={saveCustomFood} onSaveMeal={saveUserMeal} onPhotoChange={updatePhotoIndex} /> : null}
+      {foodDialog ? <FoodDialog initialFood={foodDialogSelection} initialMeal={foodDialogMealSelection} editing={editingFoodIndex !== null} editingLogId={editingFoodIndex !== null ? dialogEntries[editingFoodIndex]?.logId ?? null : null} catalog={foodCatalog} meals={logMeals} dayKey={loggingDayKey} profileId={profileId} photoIndex={photoIndex} onClose={() => { setFoodDialog(false); setFoodDialogSelection(null); setFoodDialogMealSelection(null); setEditingFoodIndex(null); }} onAdd={addFood} onAddMeal={addMeal} onSaveFood={saveCustomFood} onSaveMeal={saveUserMeal} onPhotoChange={updatePhotoIndex} /> : null}
       <RecipeDrawer recipe={recipe} onClose={() => setRecipe(null)} onPlan={addMealToPlan} />
       {settingsOpen ? <SettingsPanel state={saved} dayKey={clock.dayKey} onClose={() => setSettingsOpen(false)} onImport={importBackup} onClearAll={clearEverything} profiles={profiles} profileId={profileId} activeProfile={activeProfile} syncStatus={syncStatus} onSwitchProfile={switchProfile} onAddProfile={addProfile} onRenameProfile={renameActiveProfile} onRemoveProfile={removeProfile} /> : null}
       {planFoodEditor ? <PlanFoodEditor initial={planFoodEditor.initial} initialName={planFoodEditor.initialName} copying={planFoodEditor.copying} profileId={profileId} onClose={() => setPlanFoodEditor(null)} onSave={savePlanFood} /> : null}

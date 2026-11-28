@@ -103,6 +103,16 @@ test("restoring a backup still never removes anything that is here now", () => {
   assert.equal(isRemoved(merged.state.removed, "userMeal", myMeal.id), false, "the file's deletions are not adopted");
 });
 
+test("restoring a same-day backup adds a missing identified log without replacing the current one", () => {
+  const live = stateWith({ days: [{ dayKey: "2026-08-14", logs: [{ logId: "breakfast", foodId: seedFood.id, amount: 100 }] }] });
+  const file = stateWith({ days: [{ dayKey: "2026-08-14", logs: [
+    { logId: "breakfast", foodId: seedFood.id, amount: 999 },
+    { logId: "lunch", foodId: seedFood.id, amount: 200 },
+  ] }] });
+  const result = mergeNutritionBackup(live, file);
+  assert.deepEqual(result.state.days[0].logs.map((log) => [log.logId, log.amount]), [["breakfast", 100], ["lunch", 200]]);
+});
+
 test("deleting a food you created also clears it out of the plan draft", () => {
   const before = stateWith({ customFoods: [myFood], planned: [{ id: myFood.id, kind: "food" }, { id: seedFood.id, kind: "food" }] });
   const { state } = removeRecord(before, "customFood", myFood.id);

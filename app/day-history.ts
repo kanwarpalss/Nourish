@@ -1,6 +1,6 @@
 import { buildCompositeItem, findCompositeByLogId } from "./composite-foods";
 import { meals, nutritionItems, SOURCE_LINKS, type NutritionItem } from "./nutrition-data";
-import { isQuantityValid, scaleNutrition } from "./prototype-logic";
+import { getBangaloreClock, isQuantityValid, scaleNutrition } from "./prototype-logic";
 import type { SavedDay, SavedLogEntry, SavedLogOverride } from "./local-nutrition-state";
 
 const EDITED_SOURCE_LABEL = "Edited by you";
@@ -149,15 +149,18 @@ export type TrendWindow = {
   fiberUnknownDays: number;
 };
 
-/**
- * Averages over logged days only.
- *
- * SPEC 4.6 is explicit that missing days are labelled, not treated as zero intake. Dividing
- * by calendar days instead of logged days would drag every average down and quietly invent
- * a fast on every day KP forgot to open the app.
- */
-export function summariseTrend(summaries: DaySummary[], windowDays: number, targetCalories: number | null, tolerance = 0.08): TrendWindow {
-  const logged = summaries.slice(0, windowDays).filter((day) => day.entryCount > 0);
+/** Calendar-window rows, newest first. `endDayKey` is a Bangalore-local YYYY-MM-DD date. */
+export function trendDaysInWindow(summaries: DaySummary[], windowDays: number, endDayKey: string): DaySummary[] {
+  const keys = recentDayKeys(endDayKey, windowDays);
+  if (keys.length === 0) return [];
+  const first = keys[0];
+  return summaries.filter((day) => day.dayKey >= first && day.dayKey <= endDayKey).sort((a, b) => b.dayKey.localeCompare(a.dayKey));
+}
+
+/** Averages over logged days only; missing calendar days never count as zero intake. */
+/** The 3-argument caller defaults to the current Bangalore day; pass a day key for reproducible history. */
+export function summariseTrend(summaries: DaySummary[], windowDays: number, targetCalories: number | null, endDayKey = getBangaloreClock(new Date()).dayKey, tolerance = 0.08): TrendWindow {
+  const logged = trendDaysInWindow(summaries, windowDays, endDayKey).filter((day) => day.entryCount > 0);
   if (logged.length === 0) return { loggedDays: 0, windowDays, average: null, daysOnTarget: null, fiberUnknownDays: 0 };
   const sum = logged.reduce((acc, day) => ({
     calories: acc.calories + day.calories,
@@ -181,8 +184,9 @@ export function summariseTrend(summaries: DaySummary[], windowDays: number, targ
 
 /** The last `count` Bangalore day keys ending at `endDayKey`, oldest first. */
 export function recentDayKeys(endDayKey: string, count: number): string[] {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(endDayKey) || !Number.isSafeInteger(count) || count <= 0) return [];
   const end = new Date(`${endDayKey}T00:00:00Z`);
-  if (Number.isNaN(end.getTime()) || !Number.isFinite(count) || count <= 0) return [];
+  if (Number.isNaN(end.getTime()) || end.toISOString().slice(0, 10) !== endDayKey) return [];
   const keys: string[] = [];
   for (let offset = count - 1; offset >= 0; offset -= 1) {
     const day = new Date(end.getTime() - offset * 24 * 60 * 60 * 1000);

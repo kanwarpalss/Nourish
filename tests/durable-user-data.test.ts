@@ -111,6 +111,19 @@ test("a corrupted live key recovers from the backup instead of showing an empty 
   assert.equal(readStoredNutritionRaw(memoryStorage()), null);
 });
 
+test("syntactically valid but structurally broken live JSON falls back to the good mirror", () => {
+  const good = stringifySavedNutritionState(stateWith({ days: [aDay] }));
+  const storage = memoryStorage({ [LOCAL_NUTRITION_STORAGE_KEY]: "{}", [NUTRITION_BACKUP_STORAGE_KEY]: good });
+  assert.equal(parseSavedNutritionState(readStoredNutritionRaw(storage)!).days.length, 1);
+});
+
+test("a live diary with a damaged nested record uses the intact mirror", () => {
+  const good = stringifySavedNutritionState(stateWith({ days: [aDay] }));
+  const damaged = JSON.stringify({ ...JSON.parse(good), days: [{ dayKey: "2026-08-14", logs: [{ amount: 100 }] }] });
+  const storage = memoryStorage({ [LOCAL_NUTRITION_STORAGE_KEY]: damaged, [NUTRITION_BACKUP_STORAGE_KEY]: good });
+  assert.equal(parseSavedNutritionState(readStoredNutritionRaw(storage)!).days[0].logs.length, 1);
+});
+
 test("a storage that throws on read does not take the app down with it", () => {
   const hostile: StorageLike = {
     getItem: (key) => { if (key === LOCAL_NUTRITION_STORAGE_KEY) throw new Error("SecurityError"); return null; },
@@ -179,7 +192,7 @@ test("backup merge keeps every current record and reports only genuine additions
   }) as ReturnType<typeof emptyNutritionState>;
 
   const merged = mergeNutritionBackup(current, restored);
-  assert.deepEqual(merged.added, { days: 1, customFoods: 1, userMeals: 1, weights: 1, targets: 0 });
+  assert.deepEqual(merged.added, { days: 1, customFoods: 1, userMeals: 1, weights: 1, targets: 0, logs: 0 });
   assert.deepEqual(merged.collisions, { days: 1, customFoods: 1, userMeals: 1, weights: 1, targets: 1 });
   assert.deepEqual(merged.skippedAtCapacity, { days: 0, customFoods: 0, userMeals: 0, weights: 0, targets: 0 });
   assert.deepEqual(merged.state.days.find((day) => day.dayKey === aDay.dayKey), aDay, "current day wins a date collision");
@@ -207,7 +220,7 @@ test("a full live store refuses backup overflow instead of evicting current data
   }) as ReturnType<typeof emptyNutritionState>;
 
   const merged = mergeNutritionBackup(current, restored);
-  assert.deepEqual(merged.added, { days: 0, customFoods: 0, userMeals: 0, weights: 0, targets: 0 });
+  assert.deepEqual(merged.added, { days: 0, customFoods: 0, userMeals: 0, weights: 0, targets: 0, logs: 0 });
   assert.deepEqual(merged.skippedAtCapacity, { days: 1, customFoods: 1, userMeals: 1, weights: 1, targets: 0 });
   assert.deepEqual(merged.state.days, current.days);
   assert.deepEqual(merged.state.customFoods, current.customFoods);

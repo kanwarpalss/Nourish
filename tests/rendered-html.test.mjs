@@ -178,7 +178,7 @@ test("keeps the prototype complete, responsive, and free of starter residue", as
   assert.match(page, /Save & log Meal/);
   assert.match(page, /mealSnapshot/);
   assert.match(page, /Rename, resize, add, or remove anything here/);
-  assert.match(page, /Meal name for today/);
+  assert.match(page, /Meal name for this entry/);
   assert.match(page, /setPendingLogId\(freshUnique\(\)\)/, "each repeated add must rotate to a fresh diary and photo identity");
   assert.match(page, /disabled=\{photoBusy \|\| !isFoodDetailsValid\(draft\)\}/, "food saving must wait for its photo upload result");
   assert.match(page, /shouldKeep=\{\(\) => savedPhotoEditRef\.current\}/, "a food photo must survive the editor closing after a real save");
@@ -237,7 +237,8 @@ test("keeps the prototype complete, responsive, and free of starter residue", as
   assert.match(page, /describeSyncStatus\(syncStatus, profileName\)/, "the main screen must always state where this person's diary actually is");
   assert.match(sync, /Saved in this browser only — the Mac Mini is not reachable/, "an unreachable server must be said plainly, not hidden");
   assert.match(sync, /if \(response\.status === 409\)/, "a save that lost a race must merge and retry, never overwrite");
-  assert.match(sync, /mergeSyncedStates\(state, parseSavedNutritionState/, "the server's copy is parsed like any other stored bytes before being trusted");
+  assert.match(sync, /function validServerState\(value: unknown\)/, "the server's copy needs a validation boundary before merge");
+  assert.match(sync, /mergeSyncedStates\(state, validServerState\(conflict\.state\)\)/, "a conflict response must pass that boundary too");
   assert.match(page, /lastPushedRef\.current === saved/, "an unchanged diary must not be re-sent forever");
   assert.match(state, /export function mergeSyncedStates/);
   assert.match(state, /export function withLogIds/, "entries need stable ids or a two-device merge drops one");
@@ -295,7 +296,7 @@ test("keeps the prototype complete, responsive, and free of starter residue", as
   // A day with no diary must be shown as a gap, never as a zero-calorie day. That rule
   // now lives only in Trends (below); "Energy rhythm" carried a second, smaller copy of
   // it on Track home that duplicated the diary timeline and was removed outright.
-  assert.match(page, /Averages count only the days you actually logged/);
+  assert.match(page, /Averages count only days with food recorded in this calendar window/);
   // The one remaining example on Today stays explicitly labelled.
   assert.match(page, /Sample meal idea · not logged/);
   // A failed save must be surfaced, never swallowed.
@@ -368,7 +369,37 @@ test("keeps the prototype complete, responsive, and free of starter residue", as
   assert.doesNotMatch(layout, /next\/font/);
   assert.doesNotMatch(page + css + layout + packageJson, /codex-preview|_sites-preview|react-loading-skeleton/i);
   assert.match(spec, /Phase 0 — Product, design system, and researched seed catalogue \(implemented; KP approval remains\)/);
-  assert.match(spec, /cardIQ stays connected only through\s+the documented narrow import contract/);
+  assert.match(spec, /connected through the narrow import contract without payment or address data/);
 
   await assert.rejects(access(new URL("../app/_sites-preview/SkeletonPreview.tsx", import.meta.url)));
+});
+
+function assertRepairWiring(page, css) {
+  assert.match(page, /restorePlanEntries\(saved, \[\.\.\.foodCatalog, \.\.\.saved\.userMeals\.map/, "saved meals must survive plan restoration");
+  assert.match(page, /restorePlanEntries\(current, \[\.\.\.mergeFoodCatalog\(baseLogFoods, current\.customFoods\), \.\.\.current\.userMeals\.map/, "saved meals must survive every plan update");
+  assert.match(page, /button Previous month|aria-label="Previous month"/, "older months must be reachable");
+  assert.match(page, /onAddDay=\{\(dayKey\) => openFoodLogger\(null, null, null, dayKey\)\}/, "blank past dates must be backfillable");
+  assert.match(page, /onEditEntry=\{\(dayKey, entry\) => openFoodLogger\(entry\.food/, "past entries must be correctable");
+  assert.match(page, /setDayLogs\(loggingDayKey/, "backfilled food must write to the selected day");
+  assert.match(page, /initialFood && !catalog\.some/, "snapshot-only food must remain editable");
+  assert.match(page, /initialMeal && !mealOptions\.some/, "deleted saved meals must remain editable from logs");
+  assert.match(page, /clampQuantityForUnit\(item\.food\.unit, amount\)/, "meal-building amounts must use the small-quantity guard");
+  assert.match(page, /clampQuantityForUnit\(component\.unit, amount\)/, "logged meal edits must use the same guard");
+  assert.match(page, /trendDaysInWindow\(history, range, endDayKey\)/, "trend bars must share the calendar window used by the average");
+  assert.match(page, /weightEntriesInRange\(entries, rangeDays, todayKey\)/, "weight ranges must end today, not at the last entry");
+  assert.match(page, /function useDialogKeyboard/, "dialogs need a keyboard focus boundary");
+  assert.match(page, /event\.key === "Escape"/, "dialogs must close with Escape");
+  assert.match(css, /\.meal-component-row \{[^}]*grid-template-columns: minmax\(0, 1fr\) 92px 44px/, "the final phone rule must not shrink a remove target to 28 px");
+}
+
+test("repaired planning, history, quantity and keyboard flows stay wired", async () => {
+  const [page, css] = await Promise.all([readFile(new URL("../app/page.tsx", import.meta.url), "utf8"), readFile(new URL("../app/globals.css", import.meta.url), "utf8")]);
+  assertRepairWiring(page, css);
+});
+
+test("failure injection: the repair guard catches a lost saved-meal lookup", async () => {
+  const [page, css] = await Promise.all([readFile(new URL("../app/page.tsx", import.meta.url), "utf8"), readFile(new URL("../app/globals.css", import.meta.url), "utf8")]);
+  const broken = page.replace("...saved.userMeals.map((meal) => userMealToNutritionItem(meal))", "");
+  assert.notEqual(broken, page);
+  assert.throws(() => assertRepairWiring(broken, css), /saved meals must survive plan restoration/);
 });

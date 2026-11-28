@@ -162,6 +162,10 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .month-grid button.selected { border-color: var(--forest); box-shadow: inset 0 0 0 2px var(--forest); }
 .month-grid button.over { background: #ffe5da; }
 .month-grid button.under { background: #edf2dd; }
+.month-grid button.logged { background: #edf2dd; }
+.calendar-month-nav { display: flex; gap: 6px; }
+.calendar-month-nav button { min-width: 44px; min-height: 44px; border: 1px solid var(--line); border-radius: 10px; background: white; font-size: 24px; cursor: pointer; }
+.calendar-month-nav button:disabled { opacity: 0.4; cursor: default; }
 .month-grid button span { color: var(--muted); font-size: 10px; }
 .month-grid button b { font-size: 14px; }
 .month-grid button small { color: var(--muted); font-size: 8px; }
@@ -512,7 +516,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .target-drift { color: var(--muted); font-size: 10px; }
 .target-drift.warn { color: #b4531f; }
 .month-pad { display: block; }
-.month-grid button.no-data { opacity: 0.45; cursor: default; }
+.month-grid button.no-data { opacity: 0.65; }
+.month-grid button:disabled { opacity: 0.35; cursor: default; }
 .no-data-mark { color: var(--muted); }
 .purchase-nutrition { display: grid; gap: 2px; }
 .purchase-nutrition small { color: var(--muted); font-size: 8px; }
@@ -878,7 +883,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .food-type-field select { width: 100%; height: 39px; padding: 0 10px; border: 0; border-radius: 9px; color: var(--ink); background: white; font-size: 10px; font-weight: 750; }
 
 .meal-component-editor { display: grid; gap: 7px; margin: 14px 0; }
-.meal-component-row { display: grid; grid-template-columns: minmax(0, 1fr) 92px 28px; gap: 7px; align-items: center; padding: 9px; border: 1px solid rgb(255 255 255 / 0.12); border-radius: 11px; }
+.meal-component-row { display: grid; grid-template-columns: minmax(0, 1fr) 92px 44px; gap: 7px; align-items: center; padding: 9px; border: 1px solid rgb(255 255 255 / 0.12); border-radius: 11px; }
 .meal-component-row > span { display: grid; gap: 2px; min-width: 0; }
 .meal-component-row > span strong { overflow: hidden; color: #e4ebe6; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .meal-component-row > span small { color: #8f9c94; font-size: 8px; }

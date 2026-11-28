@@ -222,6 +222,14 @@ export function isQuantityValid(unit: string, amount: number) {
   return limit > 0 && Number.isFinite(amount) && amount > 0 && amount <= limit;
 }
 
+/** Bound an edited quantity without turning a 5 g step into a 5 g minimum. */
+export function clampQuantityForUnit(unit: string, amount: number) {
+  const limit = getQuantityLimit(unit);
+  if (limit === 0) return 0;
+  const rounded = Number.isFinite(amount) ? Math.round(amount * 100) / 100 : 0;
+  return Math.min(limit, Math.max(0.01, rounded));
+}
+
 type MacroNutrition = Pick<ScalableNutrition, "calories" | "protein" | "carbs" | "fat">;
 
 export function getNutritionDelta(next: MacroNutrition, previous: MacroNutrition | null) {

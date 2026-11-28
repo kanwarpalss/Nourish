@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { Readable } from "node:stream";
+import { DatabaseSync } from "node:sqlite";
 import { createDiaryHandler, ensureFirstProfile, API_PREFIX } from "../server/diary-service.mjs";
 import { openDiaryStore, HISTORY_PER_PROFILE, MAX_PAYLOAD_BYTES } from "../server/diary-store.mjs";
 
@@ -192,6 +193,60 @@ test("a diary too large to store is refused rather than truncated", async () => 
     const result = store.writeDiary("kp", enormous, 0);
     assert.deepEqual({ ok: result.ok, reason: result.reason }, { ok: false, reason: "too-large" });
     assert.equal(store.readDiary("kp").revision, 0, "and nothing was written");
+  });
+});
+
+test("an empty object cannot replace a valid diary", async () => {
+  await withService(async ({ call }) => {
+    await call("PUT", "/diary/kp", { baseRevision: 0, state: diary("2026-08-22", ["kept"]) });
+    assert.equal((await call("PUT", "/diary/kp", { baseRevision: 1, state: {} })).status, 400);
+    assert.equal((await call("GET", "/diary/kp")).body.state.days[0].logs[0].logId, "kept");
+  });
+});
+
+test("malformed nested records and overflow cannot replace a valid revision", async () => {
+  await withService(async ({ call }) => {
+    const good = diary("2026-08-22", ["kept"]);
+    await call("PUT", "/diary/kp", { baseRevision: 0, state: good });
+    for (const state of [
+      { ...good, customFoods: [{ id: "broken" }] },
+      { ...good, days: [{ dayKey: "2099-01-01", logs: good.days[0].logs }] },
+      { ...good, days: [{ dayKey: "2026-08-22", logs: [{ foodId: "banana", amount: -1 }] }] },
+      { ...good, days: [good.days[0], good.days[0]] },
+      { ...good, days: [{ dayKey: "2026-08-22", logs: [good.days[0].logs[0], good.days[0].logs[0]] }] },
+      { ...good, removed: [] },
+      { ...good, userMeals: Array.from({ length: 201 }, (_, index) => ({ id: `meal-${index}` })) },
+    ]) {
+      assert.equal((await call("PUT", "/diary/kp", { baseRevision: 1, state })).status, 400);
+    }
+    assert.deepEqual((await call("GET", "/diary/kp")).body.state, good);
+  });
+});
+
+test("unchanged saves do not spend the 50-copy recovery history", async () => {
+  await withService(async ({ store }) => {
+    const state = diary("2026-08-22", ["kept"]);
+    const first = store.writeDiary("kp", state, 0);
+    for (let index = 0; index < HISTORY_PER_PROFILE + 5; index += 1) {
+      const again = store.writeDiary("kp", state, first.revision);
+      assert.equal(again.ok, true);
+      assert.equal(again.revision, first.revision);
+    }
+    assert.equal(store.listHistory("kp").length, 1);
+  });
+});
+
+test("a failed profile deletion preserves both the diary and its recovery history", async () => {
+  await withService(async ({ store, databasePath }) => {
+    store.createProfile("wife", "Partner");
+    store.writeDiary("wife", diary("2026-08-22", ["kept"]), 0);
+    const second = new DatabaseSync(databasePath);
+    second.exec("CREATE TRIGGER fail_delete BEFORE DELETE ON profiles BEGIN SELECT RAISE(ABORT, 'Injected failure'); END");
+    try {
+      assert.throws(() => store.deleteProfile("wife"), /Injected failure/);
+      assert.ok(store.getProfile("wife"));
+      assert.equal(store.listHistory("wife").length, 1);
+    } finally { second.close(); }
   });
 });
 

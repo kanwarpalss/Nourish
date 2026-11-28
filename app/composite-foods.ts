@@ -42,10 +42,10 @@ export const compositeFoods: CompositeFood[] = [
     id: "chicken-sabzi",
     name: "Chicken sabzi · home style",
     serving: "1 serving",
-    note: "Curry-cut chicken cooked with onion, tomato and measured oil. Raw chicken weight is used, which is how it is bought and weighed.",
+    note: "Use 150 g of raw, boneless, skinless chicken thigh meat after removing any bone or skin; do not enter the gross weight of a bone-in curry-cut pack. Add onion, tomato and measured oil.",
     aliases: ["chicken sabzi", "chicken curry", "murgh", "chicken masala", "non veg"],
     components: [
-      { foodId: "chicken-curry-cut-raw", amount: 150 },
+      { foodId: "chicken-thigh-boneless-raw", amount: 150 },
       { foodId: "onion", amount: 60 },
       { foodId: "tomato", amount: 60 },
       { foodId: "oil", amount: 10 },

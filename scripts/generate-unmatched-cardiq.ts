@@ -14,7 +14,7 @@ export function generateUnmatchedCardIqDoc(input: CardIqFoodImport) {
   const rows = unresolved.map((item, index) => `${index + 1}. **${item.store}:** ${item.name.replace(/\s+/g, " ").trim()}`);
   return `# cardIQ foods awaiting exact nutrition evidence
 
-> Generated from the local cardIQ snapshot on ${generatedDate}. These items are deliberately **not** auto-populated: the exact retailer title does not yet have an exact Brand + Item Name + Variant/pack match with compatible nutrition evidence. Generic ingredients and similar products are not substituted.
+> Generated from the local cardIQ snapshot on ${generatedDate}. These items remain deliberately **not** auto-populated because no exact branded product panel or safe raw/open-ingredient identity has been established. Raw ingredients with an explicit Reference-tier identity are handled by a separate matcher; similar branded products, variable cuts, and combos are not substituted.
 
 **Unresolved purchase rows:** ${unresolved.length}
 
