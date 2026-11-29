@@ -153,13 +153,14 @@ export function createDiaryHandler(store) {
             }
             const result = store.savePhoto(profileId, logId, buffer, contentType);
             if (!result.ok) {
-              send(response, result.reason === "too-large" ? 413 : 400, { error: result.reason === "too-large" ? "That photo is too large." : "Not a usable photo." });
+              send(response, result.reason === "no-profile" ? 404 : result.reason === "too-large" ? 413 : 400, { error: result.reason === "no-profile" ? "No such profile." : result.reason === "too-large" ? "That photo is too large." : "Not a usable photo." });
               return true;
             }
             send(response, 200, { mimeType: result.mimeType, createdAt: result.createdAt });
             return true;
           }
           if (method === "GET") {
+            if (!store.getProfile(profileId)) { send(response, 404, { error: "No such profile." }); return true; }
             const photo = store.getPhoto(profileId, logId);
             if (!photo) {
               send(response, 404, { error: "No photo for that entry." });
@@ -206,13 +207,14 @@ export function createDiaryHandler(store) {
             }
             const result = store.saveFoodPhoto(profileId, foodId, buffer, contentType);
             if (!result.ok) {
-              send(response, result.reason === "too-large" ? 413 : 400, { error: result.reason === "too-large" ? "That photo is too large." : "Not a usable photo." });
+              send(response, result.reason === "no-profile" ? 404 : result.reason === "too-large" ? 413 : 400, { error: result.reason === "no-profile" ? "No such profile." : result.reason === "too-large" ? "That photo is too large." : "Not a usable photo." });
               return true;
             }
             send(response, 200, { mimeType: result.mimeType, createdAt: result.createdAt });
             return true;
           }
           if (method === "GET") {
+            if (!store.getProfile(profileId)) { send(response, 404, { error: "No such profile." }); return true; }
             const photo = store.getFoodPhoto(profileId, foodId);
             if (!photo) {
               send(response, 404, { error: "No photo for that food." });
@@ -250,6 +252,7 @@ export function createDiaryHandler(store) {
             return true;
           }
           if (result.reason === "no-profile") send(response, 404, { error: "No such profile." });
+          else if (result.reason === "invalid") send(response, 400, { error: "That diary is missing required fields or contains invalid records." });
           else send(response, 413, { error: "That diary is too large to store." });
           return true;
         }

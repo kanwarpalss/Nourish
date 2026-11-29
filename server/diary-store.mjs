@@ -18,6 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { randomBytes } from "node:crypto";
 
 /** Kept outside the repository on purpose: `npm run release` and `npm test` both rewrite the working tree. */
 export function defaultDatabasePath() {
@@ -50,6 +51,64 @@ export function isValidLogId(id) {
 
 export function isSupportedPhotoMimeType(mimeType) {
   return Object.prototype.hasOwnProperty.call(PHOTO_MIME_EXTENSIONS, mimeType);
+}
+
+/** Refuse incomplete documents before they can replace a good SQLite revision. */
+export function isValidDiaryPayload(value) {
+  const hasDuplicate = (items, key) => new Set(items.map(key)).size !== items.length;
+  const todayParts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  const datePart = (type) => todayParts.find((part) => part.type === type)?.value ?? "";
+  const today = `${datePart("year")}-${datePart("month")}-${datePart("day")}`;
+  const validTime = (item) => item.updatedAt === undefined || (Number.isSafeInteger(item.updatedAt) && item.updatedAt >= 0);
+  const validDay = (day) => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)
+    && !Number.isNaN(Date.parse(`${day}T00:00:00Z`))
+    && new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) === day
+    && day <= today;
+  const validFood = (food) => food && typeof food === "object" && typeof food.id === "string" && food.id
+    && typeof food.name === "string" && food.name && typeof food.brand === "string" && typeof food.variant === "string"
+    && Number.isFinite(food.amount) && food.amount > 0
+    && ["g", "ml", "scoop", "pack", "piece", "serving"].includes(food.unit)
+    && ["Ordered", "Product", "Ingredient", "OrderedFood", "Meal", "Composite"].includes(food.category)
+    && ["calories", "protein", "carbs", "fat", "fiber"].every((key) => Number.isFinite(food[key]) && food[key] >= 0)
+    && typeof food.availability === "string" && Array.isArray(food.aliases)
+    && food.aliases.every((alias) => typeof alias === "string")
+    && food.source && typeof food.source.label === "string" && typeof food.source.url === "string"
+    && ["Official label", "Reference", "Label mirror", "Estimated", "Personal"].includes(food.source.trust)
+    && validTime(food);
+  const validMeal = (meal) => meal && typeof meal === "object" && typeof meal.id === "string" && meal.id
+    && typeof meal.name === "string" && meal.name && validDay(meal.createdAt)
+    && Array.isArray(meal.components) && meal.components.length > 0 && meal.components.length <= 40
+    && meal.components.every(validFood) && validTime(meal);
+  if (!value || typeof value !== "object" || Array.isArray(value) || value.schemaVersion !== 2) return false;
+  if (!Array.isArray(value.days) || value.days.length > 400 || !Array.isArray(value.planned)
+    || !Array.isArray(value.customFoods) || value.customFoods.length > 500
+    || value.customFoods.some((food) => !validFood(food))
+    || !Array.isArray(value.userMeals) || value.userMeals.length > 200 || value.userMeals.some((meal) => !validMeal(meal))
+    || !Array.isArray(value.weights) || value.weights.length > 5000
+    || value.weights.some((weight) => !weight || !validDay(weight.date) || !Number.isFinite(weight.kg) || weight.kg < 20 || weight.kg > 400 || !validTime(weight))
+    || value.planned.some((entry) => !entry || typeof entry.id !== "string" || !entry.id || !["food", "meal"].includes(entry.kind))
+    || !(value.targets === null || (value.targets && typeof value.targets === "object"))) return false;
+  if (hasDuplicate(value.days, (day) => day?.dayKey) || hasDuplicate(value.customFoods, (food) => food?.id)
+    || hasDuplicate(value.userMeals, (meal) => meal?.id) || hasDuplicate(value.weights, (entry) => entry?.date)) return false;
+  if (value.targets && (!["calories", "protein", "carbs", "fat"].every((key) => Number.isFinite(value.targets[key]) && value.targets[key] > 0 && value.targets[key] <= 50000)
+    || !validTime(value.targets))) return false;
+  if (value.resetAt !== undefined && (!Number.isSafeInteger(value.resetAt) || value.resetAt < 0)) return false;
+  if (value.days.some((day) => !day || !validDay(day.dayKey)
+    || !Array.isArray(day.logs) || day.logs.some((log) => !log || typeof log.foodId !== "string" || !log.foodId
+      || !Number.isFinite(log.amount) || log.amount <= 0 || !validTime(log)
+      || (log.logId !== undefined && !isValidLogId(log.logId))
+      || (log.snapshot !== undefined && (!validFood(log.snapshot) || log.snapshot.id !== log.foodId))
+      || (log.mealSnapshot !== undefined && !validMeal(log.mealSnapshot))
+      || (log.components !== undefined && (!Array.isArray(log.components) || log.components.some((part) => !part || typeof part.foodId !== "string" || !part.foodId || !Number.isFinite(part.amount) || part.amount <= 0)))))) return false;
+  const identifiedLogs = value.days.flatMap((day) => day.logs.flatMap((log) => log.logId ? [log.logId] : []));
+  if (hasDuplicate(identifiedLogs, (id) => id)) return false;
+  if (value.removed !== undefined && (!value.removed || typeof value.removed !== "object" || Array.isArray(value.removed)
+    || Object.values(value.removed).some((ids) => !Array.isArray(ids) || ids.length > 1000 || ids.some((id) => typeof id !== "string")))) return false;
+  if (value.removalDecisions !== undefined && (!value.removalDecisions || typeof value.removalDecisions !== "object" || Array.isArray(value.removalDecisions)
+    || Object.values(value.removalDecisions).some((decisions) => !decisions || typeof decisions !== "object" || Array.isArray(decisions)
+      || Object.keys(decisions).length > 1000 || Object.values(decisions).some((decision) => !decision || typeof decision.removed !== "boolean"
+        || !Number.isSafeInteger(decision.at) || decision.at < 0)))) return false;
+  return true;
 }
 
 export function openDiaryStore(databasePath = defaultDatabasePath()) {
@@ -116,6 +175,10 @@ export function openDiaryStore(databasePath = defaultDatabasePath()) {
     renameProfile: db.prepare("UPDATE profiles SET name = ? WHERE id = ?"),
     deleteProfile: db.prepare("DELETE FROM profiles WHERE id = ?"),
     deleteProfileHistory: db.prepare("DELETE FROM diary_history WHERE profile_id = ?"),
+    deleteProfileLogPhotos: db.prepare("DELETE FROM log_photos WHERE profile_id = ?"),
+    deleteProfileFoodPhotos: db.prepare("DELETE FROM food_photos WHERE profile_id = ?"),
+    listProfileLogPhotoFiles: db.prepare("SELECT file_name FROM log_photos WHERE profile_id = ?"),
+    listProfileFoodPhotoFiles: db.prepare("SELECT file_name FROM food_photos WHERE profile_id = ?"),
     getDiary: db.prepare("SELECT payload, revision, updated_at FROM diaries WHERE profile_id = ?"),
     upsertDiary: db.prepare(`
       INSERT INTO diaries (profile_id, payload, revision, updated_at) VALUES (?, ?, ?, ?)
@@ -147,6 +210,29 @@ export function openDiaryStore(databasePath = defaultDatabasePath()) {
   const now = () => new Date().toISOString();
 
   let closed = false;
+
+  function saveManagedPhoto(profileId, id, buffer, mimeType, lookup, upsert) {
+    if (!statements.getProfile.get(profileId)) return { ok: false, reason: "no-profile" };
+    if (!isSupportedPhotoMimeType(mimeType)) return { ok: false, reason: "unsupported-type" };
+    if (buffer.length > MAX_PHOTO_BYTES) return { ok: false, reason: "too-large" };
+    const existing = lookup.get(profileId, id);
+    // Opaque names separate log and catalogue photos even when their ids overlap.
+    const fileName = `${randomBytes(16).toString("hex")}.${PHOTO_MIME_EXTENSIONS[mimeType]}`;
+    const filePath = path.join(photosDir, fileName);
+    fs.writeFileSync(filePath, buffer, { flag: "wx" });
+    const createdAt = now();
+    try {
+      upsert.run(profileId, id, fileName, mimeType, buffer.length, createdAt);
+    } catch (error) {
+      fs.rmSync(filePath, { force: true });
+      throw error;
+    }
+    if (existing) {
+      try { fs.rmSync(path.join(photosDir, existing.file_name), { force: true }); }
+      catch (error) { console.warn("[nourish-data] old photo could not be removed:", error); }
+    }
+    return { ok: true, mimeType, createdAt };
+  }
 
   return {
     path: databasePath,
@@ -184,8 +270,22 @@ export function openDiaryStore(databasePath = defaultDatabasePath()) {
      */
     deleteProfile(id) {
       if (!statements.getProfile.get(id)) return false;
-      statements.deleteProfileHistory.run(id);
-      statements.deleteProfile.run(id);
+      const files = [...statements.listProfileLogPhotoFiles.all(id), ...statements.listProfileFoodPhotoFiles.all(id)];
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        statements.deleteProfileHistory.run(id);
+        statements.deleteProfileLogPhotos.run(id);
+        statements.deleteProfileFoodPhotos.run(id);
+        statements.deleteProfile.run(id);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      for (const row of files) {
+        try { fs.rmSync(path.join(photosDir, row.file_name), { force: true }); }
+        catch (error) { console.warn("[nourish-data] deleted profile photo could not be removed:", error); }
+      }
       return true;
     },
 
@@ -204,6 +304,7 @@ export function openDiaryStore(databasePath = defaultDatabasePath()) {
      */
     writeDiary(profileId, state, baseRevision) {
       if (!statements.getProfile.get(profileId)) return { ok: false, reason: "no-profile" };
+      if (!isValidDiaryPayload(state)) return { ok: false, reason: "invalid" };
       const payload = JSON.stringify(state);
       if (Buffer.byteLength(payload, "utf8") > MAX_PAYLOAD_BYTES) return { ok: false, reason: "too-large" };
       const current = statements.getDiary.get(profileId);
@@ -211,6 +312,7 @@ export function openDiaryStore(databasePath = defaultDatabasePath()) {
       if (baseRevision !== currentRevision) {
         return { ok: false, reason: "conflict", revision: currentRevision, state: current ? JSON.parse(current.payload) : null };
       }
+      if (current?.payload === payload) return { ok: true, revision: currentRevision, updatedAt: current.updated_at, unchanged: true };
       const revision = currentRevision + 1;
       const savedAt = now();
       // One transaction: a diary saved without its history entry, or a history
@@ -242,18 +344,7 @@ export function openDiaryStore(databasePath = defaultDatabasePath()) {
      * a mistake is meant to just work, not pile up orphaned files next to the good one.
      */
     savePhoto(profileId, logId, buffer, mimeType) {
-      if (!isSupportedPhotoMimeType(mimeType)) return { ok: false, reason: "unsupported-type" };
-      if (buffer.length > MAX_PHOTO_BYTES) return { ok: false, reason: "too-large" };
-      const existing = statements.getPhotoRow.get(profileId, logId);
-      if (existing) {
-        const oldPath = path.join(photosDir, existing.file_name);
-        if (fs.existsSync(oldPath)) fs.rmSync(oldPath);
-      }
-      const fileName = `${profileId}__${logId}.${PHOTO_MIME_EXTENSIONS[mimeType]}`;
-      fs.writeFileSync(path.join(photosDir, fileName), buffer);
-      const createdAt = now();
-      statements.upsertPhotoRow.run(profileId, logId, fileName, mimeType, buffer.length, createdAt);
-      return { ok: true, mimeType, createdAt };
+      return saveManagedPhoto(profileId, logId, buffer, mimeType, statements.getPhotoRow, statements.upsertPhotoRow);
     },
 
     getPhoto(profileId, logId) {
@@ -288,18 +379,7 @@ export function openDiaryStore(databasePath = defaultDatabasePath()) {
      * recording a single meal.
      */
     saveFoodPhoto(profileId, foodId, buffer, mimeType) {
-      if (!isSupportedPhotoMimeType(mimeType)) return { ok: false, reason: "unsupported-type" };
-      if (buffer.length > MAX_PHOTO_BYTES) return { ok: false, reason: "too-large" };
-      const existing = statements.getFoodPhotoRow.get(profileId, foodId);
-      if (existing) {
-        const oldPath = path.join(photosDir, existing.file_name);
-        if (fs.existsSync(oldPath)) fs.rmSync(oldPath);
-      }
-      const fileName = `${profileId}__food__${foodId}.${PHOTO_MIME_EXTENSIONS[mimeType]}`;
-      fs.writeFileSync(path.join(photosDir, fileName), buffer);
-      const createdAt = now();
-      statements.upsertFoodPhotoRow.run(profileId, foodId, fileName, mimeType, buffer.length, createdAt);
-      return { ok: true, mimeType, createdAt };
+      return saveManagedPhoto(profileId, foodId, buffer, mimeType, statements.getFoodPhotoRow, statements.upsertFoodPhotoRow);
     },
 
     getFoodPhoto(profileId, foodId) {

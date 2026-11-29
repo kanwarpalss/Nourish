@@ -17,7 +17,7 @@ export const NUTRITION_BACKUP_STORAGE_KEY = "nourish.nutrition.backup";
  * does not recognise destroys data written by a newer one — which is exactly how
  * "my entries vanished after an update" happens.
  */
-export const KNOWN_STATE_KEYS = ["schemaVersion", "days", "planned", "targets", "customFoods", "userMeals", "weights", "removed", "removalDecisions"] as const;
+export const KNOWN_STATE_KEYS = ["schemaVersion", "days", "planned", "targets", "customFoods", "userMeals", "weights", "removed", "removalDecisions", "resetAt"] as const;
 
 /**
  * How many days of diary are kept. Thirteen months so a full year of trends always has a
@@ -28,10 +28,9 @@ export const MAX_STORED_DAYS = 400;
 export const MAX_CUSTOM_FOODS = 500;
 export const MAX_WEIGHT_ENTRIES = 5000;
 /**
- * How many deletions are remembered per collection. Deleting is a normal, frequent
- * action, so this list has to be bounded — but it is only ids, and forgetting the
- * oldest deletion is harmless: the worst case is that a very old backup re-adds a
- * record deleted long ago, which restore already reports as an addition.
+ * How many deletions are remembered per collection. At this limit, a new
+ * deletion must be refused rather than forgetting an older one and resurrecting
+ * it when a stale device syncs.
  */
 export const MAX_REMOVED_IDS = 1000;
 
@@ -51,6 +50,8 @@ export type SavedLogOverride = {
 };
 
 export type SavedLogEntry = {
+  /** A correction to this identity, not the time it was first logged. */
+  updatedAt?: number;
   /**
    * Stable identity for one logged entry, so two devices can be merged without
    * guessing. Position cannot do this job: log lunch on the phone and dinner on
@@ -107,7 +108,7 @@ export function nextTargetEditTime(previous?: number, now = Date.now()) {
   return prior >= Number.MAX_SAFE_INTEGER ? prior : Math.max(wallTime, prior + 1);
 }
 
-export type WeightEntry = { date: string; kg: number };
+export type WeightEntry = { date: string; kg: number; updatedAt?: number };
 
 /**
  * What KP has deliberately deleted, remembered by id.
@@ -171,6 +172,8 @@ export const emptyRemovalDecisions = (): RemovalDecisions => ({ customFoods: {},
 /** Exactly what is written to storage. */
 export type PersistedNutritionState = {
   schemaVersion: 2;
+  /** Reset epoch: an older copy may not repopulate records cleared on this device. */
+  resetAt?: number;
   days: SavedDay[];
   planned: SavedPlanEntry[];
   targets: SavedTargets | null;
@@ -202,6 +205,39 @@ export type SavedNutritionState = PersistedNutritionState & {
 const DAY_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 export const emptyNutritionState = (): SavedNutritionState => ({ schemaVersion: 2, days: [], planned: [], targets: null, customFoods: [], userMeals: [], weights: [], removed: emptyRemovedRecords(), removalDecisions: emptyRemovalDecisions(), rejected: 0 });
+
+const validEditTime = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+export function nextRecordEditTime(previous?: number, now = Date.now()) {
+  return nextTargetEditTime(previous, now);
+}
+
+type Versioned = { updatedAt?: number };
+function editTime(value: Versioned): number { return validEditTime(value.updatedAt) ? value.updatedAt : 0; }
+/** Call from the food and meal save handlers so a stale device cannot reverse edits. */
+export function withEditedCustomFood(state: SavedNutritionState, food: NutritionItem): SavedNutritionState {
+  const previous = state.customFoods.find((item) => item.id === food.id) as (NutritionItem & Versioned) | undefined;
+  if (!previous) requireCapacity("custom foods", state.customFoods.length + 1, MAX_CUSTOM_FOODS);
+  const updated = { ...food, updatedAt: nextRecordEditTime(previous?.updatedAt) };
+  const next = { ...state, customFoods: [...state.customFoods.filter((item) => item.id !== food.id), updated] };
+  return state.removalDecisions.customFoods[food.id]?.removed ? withRemovalDecision(next, "customFood", food.id, false) : next;
+}
+export function withEditedUserMeal(state: SavedNutritionState, meal: UserMeal): SavedNutritionState {
+  const previous = state.userMeals.find((item) => item.id === meal.id) as (UserMeal & Versioned) | undefined;
+  if (!previous) requireCapacity("saved meals", state.userMeals.length + 1, MAX_USER_MEALS);
+  const updated = { ...meal, updatedAt: nextRecordEditTime(previous?.updatedAt) };
+  const next = { ...state, userMeals: [...state.userMeals.filter((item) => item.id !== meal.id), updated] };
+  return state.removalDecisions.userMeals[meal.id]?.removed ? withRemovalDecision(next, "userMeal", meal.id, false) : next;
+}
+export function withEditedWeight(state: SavedNutritionState, entry: WeightEntry): SavedNutritionState {
+  if (!isDateKey(entry.date) || entry.date > currentBangaloreDayKey() || !isWeightValueValid(entry.kg)) return state;
+  const prior = state.weights.find((item) => item.date === entry.date);
+  if (!prior) requireCapacity("weigh-ins", state.weights.length + 1, MAX_WEIGHT_ENTRIES);
+  const updated = { ...entry, updatedAt: nextRecordEditTime(prior?.updatedAt) };
+  const next = upsertWeightEntry(state.weights, updated);
+  if (next === state.weights) return state;
+  const decision = state.removalDecisions.weights[entry.date];
+  return decision?.removed ? withRemovalDecision({ ...state, weights: next }, "weight", entry.date, false) : { ...state, weights: next };
+}
 
 const units = new Set<NutritionItem["unit"]>(["g", "ml", "scoop", "pack", "piece", "serving"]);
 const categories = new Set<NutritionItem["category"]>(["Ordered", "Product", "Ingredient", "OrderedFood", "Meal", "Composite"]);
@@ -261,6 +297,9 @@ function parseFood(value: unknown): NutritionItem | null {
     || !food.source || typeof food.source.label !== "string" || !food.source.label.trim() || typeof food.source.url !== "string" || !trustLevels.has(food.source.trust)) return null;
   const rawImageUrl = (value as { imageUrl?: unknown }).imageUrl;
   const parsed = { ...food, id: food.id.trim(), name: food.name.trim(), brand: food.brand.trim(), variant: food.variant.trim(), ...(conversions.length ? { conversions } : {}) } as NutritionItem;
+  const updatedAt = (value as Versioned).updatedAt;
+  if (validEditTime(updatedAt)) (parsed as NutritionItem & Versioned).updatedAt = updatedAt;
+  else delete (parsed as NutritionItem & Versioned).updatedAt;
   // An unusable photo link loses a thumbnail, never the food itself.
   if (isSafeImageUrl(rawImageUrl)) parsed.imageUrl = rawImageUrl;
   else delete parsed.imageUrl;
@@ -302,7 +341,8 @@ function parseUserMeal(value: unknown): UserMeal | null {
   if (components.length === 0) return null;
   const parsed = { id: meal.id.trim(), name: meal.name.trim(), createdAt: meal.createdAt, components };
   if (Object.values(userMealTotals(parsed)).some((total) => total > MAX_NUTRITION_VALUE)) return null;
-  return parsed;
+  const updatedAt = (value as Versioned).updatedAt;
+  return validEditTime(updatedAt) ? ({ ...parsed, updatedAt } as UserMeal) : parsed;
 }
 
 export function isWeightValueValid(value: number) {
@@ -311,7 +351,7 @@ export function isWeightValueValid(value: number) {
 
 export function upsertWeightEntry(entries: WeightEntry[], next: WeightEntry) {
   if (!isDateKey(next.date) || next.date > currentBangaloreDayKey() || !isWeightValueValid(next.kg)) return entries;
-  return [...entries.filter((entry) => isDateKey(entry.date) && isWeightValueValid(entry.kg) && entry.date !== next.date), { date: next.date, kg: Math.round(next.kg * 10) / 10 }]
+  return [...entries.filter((entry) => isDateKey(entry.date) && isWeightValueValid(entry.kg) && entry.date !== next.date), { date: next.date, kg: Math.round(next.kg * 10) / 10, ...(validEditTime(next.updatedAt) ? { updatedAt: next.updatedAt } : {}) }]
     .sort((left, right) => left.date.localeCompare(right.date));
 }
 
@@ -368,6 +408,8 @@ function parseLogEntry(entry: unknown): SavedLogEntry[] {
   const saved: SavedLogEntry = { foodId: candidate.foodId, amount: candidate.amount as number };
   const logId = (candidate as { logId?: unknown }).logId;
   if (typeof logId === "string" && logId.trim() && logId.length <= 64) saved.logId = logId.trim();
+  const updatedAt = (candidate as Versioned).updatedAt;
+  if (validEditTime(updatedAt)) saved.updatedAt = updatedAt;
   const snapshot = candidate.snapshot === undefined ? undefined : parseFood(candidate.snapshot);
   if (candidate.snapshot !== undefined && (!snapshot || snapshot.id !== candidate.foodId)) return [];
   if (snapshot) {
@@ -423,7 +465,7 @@ function parseTargets(value: unknown): SavedTargets | null {
 function parseRemovedIds(value: unknown, isValidId: (id: string) => boolean): string[] {
   if (!Array.isArray(value)) return [];
   const ids = value.filter((id): id is string => typeof id === "string" && isValidId(id));
-  return [...new Set(ids)].slice(-MAX_REMOVED_IDS);
+  return [...new Set(ids)];
 }
 
 function parseRemovedRecords(value: unknown): RemovedRecords {
@@ -448,10 +490,10 @@ function parseRemovalDecisionEntries(value: unknown, isValidId: (id: string) => 
   const parsed = Object.entries(value).flatMap(([id, candidate]) => {
     if (!isValidId(id) || !candidate || typeof candidate !== "object") return [];
     const decision = candidate as { removed?: unknown; at?: unknown };
-    if (typeof decision.removed !== "boolean" || !Number.isSafeInteger(decision.at) || decision.at < 0) return [];
-    return [[id, { removed: decision.removed, at: decision.at }] as const];
+    if (typeof decision.removed !== "boolean" || !Number.isSafeInteger(decision.at) || (decision.at as number) < 0) return [];
+    return [[id, { removed: decision.removed, at: decision.at as number }] as const];
   });
-  return Object.fromEntries(parsed.sort((left, right) => left[1].at - right[1].at).slice(-MAX_REMOVED_IDS));
+  return Object.fromEntries(parsed.sort((left, right) => left[1].at - right[1].at));
 }
 
 function parseRemovalDecisions(value: unknown): RemovalDecisions {
@@ -479,12 +521,12 @@ function removedFromDecisions(decisions: RemovalDecisions): RemovedRecords {
   const result = emptyRemovedRecords();
   for (const kind of Object.keys(REMOVED_KEYS) as RemovalKind[]) {
     const key = REMOVED_KEYS[kind];
-    result[key] = Object.entries(decisions[key]).filter(([, decision]) => decision.removed).map(([id]) => id).slice(-MAX_REMOVED_IDS);
+    result[key] = Object.entries(decisions[key]).filter(([, decision]) => decision.removed).map(([id]) => id);
   }
   return result;
 }
 
-/** Newest first, one entry per day, capped. Empty days are dropped so they cannot masquerade as fasted days. */
+/** Newest first, one entry per day. Empty days are dropped so they cannot masquerade as fasted days. */
 function normaliseDays(days: SavedDay[]): SavedDay[] {
   const byKey = new Map<string, SavedDay>();
   const today = currentBangaloreDayKey();
@@ -494,7 +536,7 @@ function normaliseDays(days: SavedDay[]): SavedDay[] {
     // A duplicated key keeps the richer record rather than whichever happened to be last.
     if (!existing || day.logs.length > existing.logs.length) byKey.set(day.dayKey, day);
   }
-  return [...byKey.values()].sort((a, b) => b.dayKey.localeCompare(a.dayKey)).slice(0, MAX_STORED_DAYS);
+  return [...byKey.values()].sort((a, b) => b.dayKey.localeCompare(a.dayKey));
 }
 
 /**
@@ -512,13 +554,14 @@ export function parseSavedNutritionState(raw: string | null): SavedNutritionStat
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return emptyNutritionState();
-    const value = parsed as { schemaVersion?: unknown; days?: unknown; dayKey?: unknown; logs?: unknown; planned?: unknown; targets?: unknown; customFoods?: unknown; userMeals?: unknown; weights?: unknown; removed?: unknown; removalDecisions?: unknown };
+    const value = parsed as { schemaVersion?: unknown; resetAt?: unknown; days?: unknown; dayKey?: unknown; logs?: unknown; planned?: unknown; targets?: unknown; customFoods?: unknown; userMeals?: unknown; weights?: unknown; removed?: unknown; removalDecisions?: unknown };
     // Anything this build does not recognise rides along untouched. `dayKey` and
     // `logs` are schema-1 fields consumed by the migration below, and `rejected`
     // describes a load, so none of those are carried.
     const consumed = new Set([...KNOWN_STATE_KEYS, "dayKey", "logs", "rejected", "carried"] as string[]);
     const carriedEntries = Object.entries(value as Record<string, unknown>).filter(([key]) => !consumed.has(key));
     const carried = carriedEntries.length > 0 ? Object.fromEntries(carriedEntries) : undefined;
+    const resetAt = validEditTime(value.resetAt) ? value.resetAt : undefined;
     const today = currentBangaloreDayKey();
 
     const planned = Array.isArray(value.planned) ? value.planned.flatMap(parsePlanEntry) : [];
@@ -526,20 +569,20 @@ export function parseSavedNutritionState(raw: string | null): SavedNutritionStat
     const parsedCustomFoods = Array.isArray(value.customFoods) ? value.customFoods.flatMap((food) => {
       const parsedFood = parseFood(food);
       return parsedFood ? [parsedFood] : [];
-    }).slice(0, MAX_CUSTOM_FOODS) : [];
+    }) : [];
     const customFoods = [...new Map(parsedCustomFoods.map((food) => [food.id, food])).values()];
-    const parsedUserMeals = Array.isArray(value.userMeals) ? value.userMeals.slice(0, 5000).flatMap((meal) => {
+    const parsedUserMeals = Array.isArray(value.userMeals) ? value.userMeals.flatMap((meal) => {
       const parsedMeal = parseUserMeal(meal);
       return parsedMeal ? [parsedMeal] : [];
     }) : [];
-    const userMeals = [...new Map(parsedUserMeals.map((meal) => [meal.id, meal])).values()].slice(-MAX_USER_MEALS);
+    const userMeals = [...new Map(parsedUserMeals.map((meal) => [meal.id, meal])).values()];
     const weightByDate = new Map<string, WeightEntry>();
     if (Array.isArray(value.weights)) for (const entry of value.weights) {
       if (!entry || typeof entry !== "object") continue;
       const candidate = entry as { date?: unknown; kg?: unknown };
       if (!isDateKey(candidate.date) || candidate.date > today || !isWeightValueValid(candidate.kg as number)) continue;
-      if (weightByDate.size >= MAX_WEIGHT_ENTRIES && !weightByDate.has(candidate.date)) continue;
-      weightByDate.set(candidate.date, { date: candidate.date, kg: Math.round((candidate.kg as number) * 10) / 10 });
+      const updatedAt = (entry as Versioned).updatedAt;
+      weightByDate.set(candidate.date, { date: candidate.date, kg: Math.round((candidate.kg as number) * 10) / 10, ...(validEditTime(updatedAt) ? { updatedAt } : {}) });
     }
     const weights = [...weightByDate.values()].sort((left, right) => left.date.localeCompare(right.date));
     const legacyRemoved = parseRemovedRecords(value.removed);
@@ -558,6 +601,7 @@ export function parseSavedNutritionState(raw: string | null): SavedNutritionStat
       const logs = Array.isArray(value.logs) ? value.logs.flatMap(parseLogEntry) : [];
       return {
         schemaVersion: 2,
+        ...(resetAt !== undefined ? { resetAt } : {}),
         days: dayKey ? normaliseDays([{ dayKey, logs }]) : [],
         planned,
         targets,
@@ -585,6 +629,7 @@ export function parseSavedNutritionState(raw: string | null): SavedNutritionStat
       : 0;
     return {
       schemaVersion: 2,
+      ...(resetAt !== undefined ? { resetAt } : {}),
       days: normaliseDays(days),
       planned,
       targets,
@@ -603,10 +648,10 @@ export function parseSavedNutritionState(raw: string | null): SavedNutritionStat
 
 export function stringifySavedNutritionState(state: PersistedNutritionState) {
   // `rejected` describes a load, not the diary, so the write type excludes it.
-  const { schemaVersion, days, planned, targets, customFoods, userMeals, weights, removed, removalDecisions, carried } = state;
+  const { schemaVersion, resetAt, days, planned, targets, customFoods, userMeals, weights, removed, removalDecisions, carried } = state;
   // Unknown fields go down first so this build's own keys always win, but nothing
   // a newer build wrote is dropped on the way through.
-  return JSON.stringify({ ...(carried ?? {}), schemaVersion, days, planned, targets, customFoods, userMeals, weights, removed, removalDecisions });
+  return JSON.stringify({ ...(carried ?? {}), schemaVersion, ...(resetAt !== undefined ? { resetAt } : {}), days, planned, targets, customFoods, userMeals, weights, removed, removalDecisions });
 }
 
 export function logsForDay(state: SavedNutritionState, dayKey: string): SavedLogEntry[] {
@@ -619,12 +664,21 @@ export function logsForDay(state: SavedNutritionState, dayKey: string): SavedLog
  */
 export function withDayLogs(state: SavedNutritionState, dayKey: string, logs: SavedLogEntry[]): SavedNutritionState {
   if (!isDateKey(dayKey) || dayKey > currentBangaloreDayKey()) return state;
+  if (logs.length > 0 && !state.days.some((day) => day.dayKey === dayKey)) requireCapacity("diary days", state.days.length + 1, MAX_STORED_DAYS);
   const previousLogs = logsForDay(state, dayKey);
   const nextLogIds = new Set(logs.flatMap((log) => log.logId ? [log.logId] : []));
   const others = state.days.filter((day) => day.dayKey !== dayKey);
+  const oldById = new Map(previousLogs.filter((log) => log.logId).map((log) => [log.logId, log]));
+  const stamped = logs.map((log) => {
+    const previous = log.logId ? oldById.get(log.logId) : undefined;
+    if (!previous) return log;
+    const { updatedAt: _beforeTime, ...before } = previous;
+    const { updatedAt: _afterTime, ...after } = log;
+    return JSON.stringify(before) === JSON.stringify(after) ? previous : { ...log, updatedAt: nextRecordEditTime(previous.updatedAt) };
+  });
   let next = {
     ...state,
-    days: normaliseDays(logs.length > 0 ? [{ dayKey, logs }, ...others] : others),
+    days: normaliseDays(stamped.length > 0 ? [{ dayKey, logs: stamped }, ...others] : others),
   };
   // A diary-entry deletion needs its own durable decision. Otherwise sync's
   // log-id union faithfully brings the removed entry back from another device.
@@ -648,15 +702,12 @@ function nextDecisionTime(state: SavedNutritionState, kind: RemovalKind, id: str
 
 function withRemovalDecision(state: SavedNutritionState, kind: RemovalKind, id: string, removed: boolean): SavedNutritionState {
   const key = REMOVED_KEYS[kind];
+  if (!Object.hasOwn(state.removalDecisions[key], id)) requireCapacity(`${key} deletion decisions`, Object.keys(state.removalDecisions[key]).length + 1, MAX_REMOVED_IDS);
   const decisions = {
     ...state.removalDecisions,
     [key]: { ...state.removalDecisions[key], [id]: { removed, at: nextDecisionTime(state, kind, id) } },
   } as RemovalDecisions;
-  const limited = {
-    ...decisions,
-    [key]: Object.fromEntries(Object.entries(decisions[key]).sort((left, right) => left[1].at - right[1].at).slice(-MAX_REMOVED_IDS)),
-  } as RemovalDecisions;
-  return { ...state, removalDecisions: limited, removed: removedFromDecisions(limited) };
+  return { ...state, removalDecisions: decisions, removed: removedFromDecisions(decisions) };
 }
 
 /** True when KP deleted this record here, so a restore must not put it back. */
@@ -668,6 +719,7 @@ export function isRemoved(removed: RemovedRecords, kind: RemovalKind, id: string
 export function canRestoreRecord(state: SavedNutritionState, record: RemovedRecord) {
   if (record.kind === "customFood") return state.customFoods.some((food) => food.id === record.food.id) || state.customFoods.length < MAX_CUSTOM_FOODS;
   if (record.kind === "userMeal") return state.userMeals.some((meal) => meal.id === record.meal.id) || state.userMeals.length < MAX_USER_MEALS;
+  if (record.kind === "day") return state.days.some((day) => day.dayKey === record.day.dayKey) || state.days.length < MAX_STORED_DAYS;
   return true;
 }
 
@@ -740,7 +792,7 @@ export function restoreRecord(state: SavedNutritionState, record: RemovedRecord)
  * clearing this build's data is not licence to delete another build's.
  */
 export function clearAllUserData(state: SavedNutritionState): SavedNutritionState {
-  return { ...emptyNutritionState(), ...(state.carried ? { carried: state.carried } : {}), rejected: 0 };
+  return { ...emptyNutritionState(), resetAt: nextRecordEditTime(state.resetAt), ...(state.carried ? { carried: state.carried } : {}), rejected: 0 };
 }
 
 /** True when saving would push the oldest day out of storage, so the caller can say so. */
@@ -750,6 +802,7 @@ export function wouldDropOldestDay(state: SavedNutritionState, dayKey: string) {
 
 type BackupMergeCounts = {
   days: number;
+  logs?: number;
   customFoods: number;
   userMeals: number;
   weights: number;
@@ -781,6 +834,16 @@ export function mergeNutritionBackup(current: SavedNutritionState, restored: Sav
     return logs.length > 0 ? [{ ...day, logs }] : [];
   });
   const daysSuppressedByLogDeletes = restored.days.length - restoredDays.length;
+  const currentDays = new Map(current.days.map((day) => [day.dayKey, day]));
+  const addedLogs = restoredDays.reduce((total, day) => {
+    const existing = currentDays.get(day.dayKey);
+    if (!existing) return total;
+    const present = new Set(existing.logs.flatMap((log) => log.logId ? [log.logId] : []));
+    if (isRemoved(current.removed, "day", day.dayKey)) return total;
+    let added = 0;
+    for (const log of day.logs) if (log.logId && !present.has(log.logId)) { present.add(log.logId); added += 1; }
+    return total + added;
+  }, 0);
   const days = mergeCollection(current.days, restoredDays, (day) => day.dayKey, MAX_STORED_DAYS, (id) => isRemoved(current.removed, "day", id));
   const customFoods = mergeCollection(current.customFoods, restored.customFoods, (food) => food.id, MAX_CUSTOM_FOODS, (id) => isRemoved(current.removed, "customFood", id));
   const userMeals = mergeCollection(current.userMeals, restored.userMeals, (meal) => meal.id, MAX_USER_MEALS, (id) => isRemoved(current.removed, "userMeal", id));
@@ -789,7 +852,17 @@ export function mergeNutritionBackup(current: SavedNutritionState, restored: Sav
   return {
     state: {
       ...current,
-      days: [...current.days, ...days.additions].sort((left, right) => right.dayKey.localeCompare(left.dayKey)),
+      days: [...current.days.map((day) => {
+        const backup = restoredDays.find((candidate) => candidate.dayKey === day.dayKey);
+        if (!backup || isRemoved(current.removed, "day", day.dayKey)) return day;
+        const present = new Set(day.logs.flatMap((log) => log.logId ? [log.logId] : []));
+        const additions = backup.logs.filter((log) => {
+          if (!log.logId || present.has(log.logId)) return false;
+          present.add(log.logId);
+          return true;
+        });
+        return additions.length ? { ...day, logs: [...day.logs, ...additions] } : day;
+      }), ...days.additions].sort((left, right) => right.dayKey.localeCompare(left.dayKey)),
       customFoods: [...current.customFoods, ...customFoods.additions],
       userMeals: [...current.userMeals, ...userMeals.additions],
       weights: [...current.weights, ...weights.additions].sort((left, right) => left.date.localeCompare(right.date)),
@@ -801,7 +874,7 @@ export function mergeNutritionBackup(current: SavedNutritionState, restored: Sav
       removalDecisions: current.removalDecisions,
       carried: { ...(restored.carried ?? {}), ...(current.carried ?? {}) },
     },
-    added: { days: days.additions.length, customFoods: customFoods.additions.length, userMeals: userMeals.additions.length, weights: weights.additions.length, targets },
+    added: { days: days.additions.length, customFoods: customFoods.additions.length, userMeals: userMeals.additions.length, weights: weights.additions.length, targets, logs: addedLogs },
     collisions: { days: days.collisions, customFoods: customFoods.collisions, userMeals: userMeals.collisions, weights: weights.collisions, targets: current.targets !== null && restored.targets !== null ? 1 : 0 },
     skippedAsDeleted: { days: days.skippedAsDeleted + daysSuppressedByLogDeletes, customFoods: customFoods.skippedAsDeleted, userMeals: userMeals.skippedAsDeleted, weights: weights.skippedAsDeleted, targets: 0 },
     skippedAtCapacity: { days: days.skippedAtCapacity, customFoods: customFoods.skippedAtCapacity, userMeals: userMeals.skippedAtCapacity, weights: weights.skippedAtCapacity, targets: 0 },
@@ -843,7 +916,7 @@ function mergeRemovalDecisionEntries(left: Record<string, RemovalDecision>, righ
     // deletion in that tie is the safe side: it cannot silently resurrect data.
     if (!other || decision.at > other.at || (decision.at === other.at && decision.removed && !other.removed)) merged[id] = decision;
   }
-  return Object.fromEntries(Object.entries(merged).sort((a, b) => a[1].at - b[1].at).slice(-MAX_REMOVED_IDS));
+  return Object.fromEntries(Object.entries(merged).sort((a, b) => a[1].at - b[1].at));
 }
 
 function mergeRemovalDecisions(local: RemovalDecisions, remote: RemovalDecisions): RemovalDecisions {
@@ -859,9 +932,23 @@ function mergeRemovalDecisions(local: RemovalDecisions, remote: RemovalDecisions
 function unionRecords<T>(local: T[], remote: T[], key: (item: T) => string, deleted: Set<string>) {
   const byId = new Map<string, T>();
   for (const item of remote) byId.set(key(item), item);
-  // Local wins a collision: it is the copy in front of whoever is looking at it.
-  for (const item of local) byId.set(key(item), item);
+  // A stamped correction beats a stale local copy. Legacy ties remain local-first.
+  for (const item of local) {
+    const other = byId.get(key(item));
+    if (!other || editTime(item as Versioned) >= editTime(other as Versioned)) byId.set(key(item), item);
+  }
   return [...byId.values()].filter((item) => !deleted.has(key(item)));
+}
+
+export class SyncCapacityError extends Error {
+  constructor(public readonly collection: string, public readonly count: number, public readonly limit: number) {
+    super(`${collection} has ${count} records, above the ${limit}-record sync limit. Nothing was discarded.`);
+    this.name = "SyncCapacityError";
+  }
+}
+
+function requireCapacity(collection: string, count: number, limit: number) {
+  if (count > limit) throw new SyncCapacityError(collection, count, limit);
 }
 
 /** The most recently edited per-person target wins; legacy targets retain local-first behaviour. */
@@ -886,10 +973,20 @@ function mergeTargets(local: SavedTargets | null, remote: SavedTargets | null) {
  * answer than a stale one.
  */
 export function mergeSyncedStates(local: SavedNutritionState, remote: SavedNutritionState): SavedNutritionState {
-  const removalDecisions = mergeRemovalDecisions(
-    withLegacyRemovalDecisions(local.removed, local.removalDecisions),
-    withLegacyRemovalDecisions(remote.removed, remote.removalDecisions),
-  );
+  const resetAt = Math.max(local.resetAt ?? 0, remote.resetAt ?? 0);
+  // A device that has not seen a reset has no authority to repopulate that diary.
+  const active = (state: SavedNutritionState): SavedNutritionState => (state.resetAt ?? 0) < resetAt
+    ? { ...state, days: [], planned: [], customFoods: [], userMeals: [], weights: [], targets: null, removed: emptyRemovedRecords(), removalDecisions: emptyRemovalDecisions() }
+    : state;
+  const localActive = active(local);
+  const remoteActive = active(remote);
+  const localDecisions = withLegacyRemovalDecisions(localActive.removed, localActive.removalDecisions);
+  const remoteDecisions = withLegacyRemovalDecisions(remoteActive.removed, remoteActive.removalDecisions);
+  for (const key of ["customFoods", "userMeals", "days", "weights", "logs"] as const) {
+    const count = new Set([...Object.keys(localDecisions[key]), ...Object.keys(remoteDecisions[key])]).size;
+    requireCapacity(`${key} deletion decisions`, count, MAX_REMOVED_IDS);
+  }
+  const removalDecisions = mergeRemovalDecisions(localDecisions, remoteDecisions);
   const removed = removedFromDecisions(removalDecisions);
   const deleted = {
     customFoods: new Set(removed.customFoods),
@@ -899,8 +996,8 @@ export function mergeSyncedStates(local: SavedNutritionState, remote: SavedNutri
     logs: new Set(removed.logs),
   };
 
-  const remoteDays = new Map(remote.days.map((day) => [day.dayKey, day]));
-  const mergedDays = local.days.map((day) => {
+  const remoteDays = new Map(remoteActive.days.map((day) => [day.dayKey, day]));
+  const mergedDays = localActive.days.map((day) => {
     const other = remoteDays.get(day.dayKey);
     if (!other) return { ...day, logs: day.logs.filter((log) => !log.logId || !deleted.logs.has(log.logId)) };
     remoteDays.delete(day.dayKey);
@@ -908,8 +1005,14 @@ export function mergeSyncedStates(local: SavedNutritionState, remote: SavedNutri
     const remoteLogs = other.logs.filter((log) => !log.logId || !deleted.logs.has(log.logId));
     const identified = [...localLogs, ...remoteLogs].every((log) => Boolean(log.logId));
     if (!identified) return localLogs.length >= remoteLogs.length ? { ...day, logs: localLogs } : { ...other, logs: remoteLogs };
+    const byId = new Map(remoteLogs.map((log) => [log.logId, log]));
+    for (const log of localLogs) {
+      const otherLog = byId.get(log.logId);
+      if (!otherLog || editTime(log) >= editTime(otherLog)) byId.set(log.logId, log);
+    }
+    const localOrder = localLogs.map((log) => byId.get(log.logId)!);
     const mine = new Set(localLogs.map((log) => log.logId));
-    return { ...day, logs: [...localLogs, ...remoteLogs.filter((log) => !mine.has(log.logId))] };
+    return { ...day, logs: [...localOrder, ...remoteLogs.filter((log) => !mine.has(log.logId))] };
   });
 
   const remainingRemoteDays = [...remoteDays.values()].map((day) => ({
@@ -917,20 +1020,27 @@ export function mergeSyncedStates(local: SavedNutritionState, remote: SavedNutri
     logs: day.logs.filter((log) => !log.logId || !deleted.logs.has(log.logId)),
   }));
 
+  const days = [...mergedDays, ...remainingRemoteDays].filter((day) => !deleted.days.has(day.dayKey));
+  const customFoods = unionRecords(localActive.customFoods, remoteActive.customFoods, (food) => food.id, deleted.customFoods);
+  const userMeals = unionRecords(localActive.userMeals, remoteActive.userMeals, (meal) => meal.id, deleted.userMeals);
+  const weights = unionRecords(localActive.weights, remoteActive.weights, (entry) => entry.date, deleted.weights).sort((left, right) => left.date.localeCompare(right.date));
+  requireCapacity("diary days", days.length, MAX_STORED_DAYS);
+  requireCapacity("custom foods", customFoods.length, MAX_CUSTOM_FOODS);
+  requireCapacity("saved meals", userMeals.length, MAX_USER_MEALS);
+  requireCapacity("weigh-ins", weights.length, MAX_WEIGHT_ENTRIES);
   return {
-    ...local,
-    days: normaliseDays([...mergedDays, ...remainingRemoteDays].filter((day) => !deleted.days.has(day.dayKey))),
-    customFoods: unionRecords(local.customFoods, remote.customFoods, (food) => food.id, deleted.customFoods).slice(0, MAX_CUSTOM_FOODS),
-    userMeals: unionRecords(local.userMeals, remote.userMeals, (meal) => meal.id, deleted.userMeals).slice(-MAX_USER_MEALS),
-    weights: unionRecords(local.weights, remote.weights, (entry) => entry.date, deleted.weights)
-      .sort((left, right) => left.date.localeCompare(right.date))
-      .slice(-MAX_WEIGHT_ENTRIES),
+    ...localActive,
+    resetAt: resetAt || undefined,
+    days: normaliseDays(days),
+    customFoods,
+    userMeals,
+    weights,
     // The plan draft is today's scratch pad on one device, not shared state.
-    planned: local.planned,
-    targets: mergeTargets(local.targets, remote.targets),
+    planned: localActive.planned,
+    targets: mergeTargets(localActive.targets, remoteActive.targets),
     removed,
     removalDecisions,
-    carried: { ...(remote.carried ?? {}), ...(local.carried ?? {}) },
+    carried: { ...(remoteActive.carried ?? {}), ...(localActive.carried ?? {}) },
   };
 }
 
@@ -966,9 +1076,22 @@ export function nutritionStorageKeys(profileId?: string): { live: string; backup
 /** Kept here rather than imported, so the storage layer has no dependency on the sync layer. */
 export const FIRST_PROFILE_ID = "kp";
 
+/** Distinguish an intact empty diary from arbitrary valid JSON such as `{}`. */
+export function isStoredNutritionEnvelope(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const state = value as Record<string, unknown>;
+  if (state.schemaVersion === 2) {
+    return Array.isArray(state.days) && Array.isArray(state.planned) && Array.isArray(state.customFoods)
+      && Array.isArray(state.userMeals) && Array.isArray(state.weights)
+      && (state.targets === null || (state.targets !== null && typeof state.targets === "object"));
+  }
+  return typeof state.dayKey === "string" && Array.isArray(state.logs);
+}
+
 export function readStoredNutritionRaw(storage: StorageLike, keys = nutritionStorageKeys()): string | null {
   const candidates = [keys.live, ...keys.legacy, keys.backup];
   let firstPresent: string | null = null;
+  let firstDamaged: string | null = null;
   for (const key of candidates) {
     let raw: string | null = null;
     try {
@@ -980,13 +1103,16 @@ export function readStoredNutritionRaw(storage: StorageLike, keys = nutritionSto
     if (firstPresent === null) firstPresent = raw;
     try {
       const parsed: unknown = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") return raw;
+      if (isStoredNutritionEnvelope(parsed)) {
+        if (parseSavedNutritionState(raw).rejected === 0) return raw;
+        firstDamaged ??= raw;
+      }
     } catch {
       // Unparseable: keep looking, so a corrupted live key falls back to the backup
       // instead of presenting an empty diary as if nothing had ever been logged.
     }
   }
-  return firstPresent;
+  return firstDamaged ?? firstPresent;
 }
 
 /**

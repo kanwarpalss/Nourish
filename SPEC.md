@@ -18,13 +18,14 @@
 > checks come from `086f369`. The diary database remains outside releases and has a
 > pre-update SQLite backup dated 2026-09-27.
 >
-> **In code, not yet released (laptop commit `eca1f52`, 2026-09-05, never pushed until it
-> was merged here on 2026-11-29 during the new-Mac restore):** a 2026-09-04/05 cardIQ
-> nutrition research pass grew the researched catalogue from 123 to 150 foods and exact
-> purchase-title matches from 18 to 53 match rules. It also adds a pack-size model rework
-> (§5), a Purchases paste-a-link field, a `food-photo-link` CSS overflow fix and the weight
-> trend chart's point-layout change (§6.1). The 2026-09-27 Mini release was built without
-> this commit, so production gets it only at the next `npm run release` there.
+> **Not yet released, laptop work (commit `eca1f52`, 2026-09-05, plus uncommitted edits up
+> to 2026-11-28; merged and restored on the new Mac 2026-11-29):** the weight trend
+> chart's point-layout change (§6.1), plus the continuing merchant-first cardIQ nutrition
+> research. The researched catalogue is now 260 foods with 179 exact purchase-title rules
+> and 86 explicit raw/open-ingredient Reference rules. It also adds the pack-size model
+> rework (§5), a Purchases paste-a-link field and a `food-photo-link` CSS overflow fix. The
+> 2026-09-27 Mini release was built without any of this, so production gets it only at the
+> next `npm run release` there.
 
 ## §1 Product promise
 
@@ -825,9 +826,132 @@ under KP's control via the filter, not the forced default experience. `npm test`
 `npm run lint` clean. **Not yet deployed** — commit only; the Mac Mini still serves the
 time-proportional layout until `npm run release` runs there again.
 
-### §6.1 Session state — 2026-09-04/05, cardIQ nutrition research + pack-size rework
+### §6.1 Session state — 2026-09-04/07, cardIQ nutrition research + pack-size rework
 
 KP asked for real merchant-verified nutrition on cardIQ purchases, product by product. Result: catalogue 123→150 foods, exact cardIQ match rules 18→53, unresolved purchase rows (`data/UNMATCHED_CARDIQ_FOODS.md`, regenerated via `npm run docs:cardiq`) 262→231.
+
+**2026-09-05 continuation — next 50 purchase lines reviewed:** Promoted ten exact
+formulations (Amul Slim 'N' Trim and Taaza, Cosmix Indonesian Cacao, Country Delight Cow
+Milk, English Oven Sandwich Bread, ITC Farmland Frozen Green Peas, Heritage Paneer, Milky
+Mist Skyr, Nandini Curd and Nandini Toned Milk). Catalogue is now 162 foods; exact title
+rules 63; unresolved rows 221. The existing weaker Milky Mist Skyr record was corrected in
+place rather than duplicated. All pack quantities sit in `packSizes`; raw/cooked sweet
+potato, green/yellow capsicum and spring onion are separate food identities, not pack
+variants. Cadbury Dairy Milk Cricket Pack, Catch Dal Makhani Masala, Hershey's Chocolate
+Syrup and MAGGI's variable-size multipack remain unmatched: their exact current panels were
+not proven.
+
+**2026-09-06 merchant-first continuation:** The research order is now explicit: inspect a
+merchant page and its label carousel first; use the brand site only if the merchant omits
+a necessary panel detail, such as the serving basis. Sixteen more exact formulations were
+added (including SoyaRich Premium Tofu from Zepto's back-panel image, Weikfield Corn Starch,
+Nandini Goodlife Slim, and Aashirvaad Roasted Vermicelli), while MAGGI Favourite Masala was
+updated in place from its current Instamart panel. The catalogue is now **178 foods**, with
+**84** exact retailer-title rules and **199** deliberately unresolved rows. Pack differences
+remain quantities on one product record; different flavour, process, or per-100 panel remain
+distinct formulations. Held without a record: Hershey's Chocolate Syrup (merchant image has
+no panel), MTR Chilli Powder (values have no stated basis), Tata Sampann Besan (fat missing),
+and Organic Tattva Moong Whole (panel fails the packaged-energy self-check).
+
+**2026-09-06 follow-on merchant sweep:** Added fourteen exact formulations and twenty-two
+purchase-title links: D'lecta Natural Cheddar and Feta, Health on Plants Classic Tofu, The
+Baker's Dozen whole-wheat and garlic breads, Veeba Salsa, Modern Whole Wheat Bread,
+Aashirvaad Organic Atta, Fortune Thick Poha, Milky Mist UHT Cream, Britannia Laughing Cow
+Slices, Chheda's Bhel Mix, Eat Better Co Coffee Almond Laddoo, and Sprite Zero. Existing
+plain Amul processed cheese correctly gained both block/cube title forms under one ID, and
+existing Nandini Curd, Nandini Toned Milk, Parry's sugar, Sid's Farm cow milk and Health
+Factory bread gained their exact purchase titles without duplicate foods. Full merchant
+panels were normalized from a listed serving only when the serving size was explicit. The
+catalogue is now **192 foods**, **106** exact retailer-title rules, and **177** deliberately
+unresolved rows. Held items include products with conflicting panels across pack pages (for
+example D'lecta Dairy Cream, Nandini Shubham, and Milky Mist Skyr), absent nutrition data,
+or raw variable-weight food/meat lines.
+
+**2026-09-06 continued merchant sweep:** Added seven more exact formulations—Slurrp Farm
+Choco Ragi Cookies, Sweet Karam Coffee Special Madras Mixture, Britannia Good Day Cashew
+Cookies, Ching's Secret Original Sriracha, ITC Master Chef Cheesy Corn Triangle Nuggets,
+The Baker's Dozen Chilli Garlic Breadsticks, and MTR Roasted Vermicelli. Every one uses a
+current merchant panel with stated energy that reconciles to protein/carbohydrate/fat; the
+specific retailer purchase title has a regression test and neither a flavour neighbour nor
+a pack variant can match it. The catalogue is now **199 foods**, **113** exact retailer-title
+rules, and **170** deliberately unresolved rows. Sweet Karam Andhra Murukku was held despite
+a retailer panel because its stated calories and macros conflict; incomplete/basis-ambiguous
+Toyo and other panels also remain held.
+
+**2026-09-07 continuation:** Added eight more exact single products—Nandini Shubham Milk,
+Theobroma 100% Whole Wheat Bread, Millets & More Ragi Kurmura, Toyo Exotic Peach Kombucha,
+Fortune Sona Masoori Supreme Rice, D'lecta Dairy Cream, NOICE 5 Seed Multigrain Bread, and
+DRIX Better Cola. The merchant title and product carousel established the item first; the
+manufacturer page filled identity or panel details where available, with label mirrors used
+only for the nutrition transcription. The catalogue is now **207 foods**, **121** exact
+retailer-title rules, and **162** deliberately unresolved rows. Amul Vanilla Royale remains
+held because its merchant panel fails the packaged-energy self-check; Go Zero Raspberry Duet
+remains held because its merchant page does not provide complete per-100-g macros.
+
+**2026-09-08 continuation:** Added 30 exact product-level purchase-title matches, backed by
+merchant-first identity checks and manufacturer or label-mirror nutrition panels. This adds
+24 new catalogue records and extends existing product records where pack size alone differed.
+Combos, variety packs, and raw variable-weight produce were not promoted. The catalogue is
+now **238 foods**, **158** exact retailer-title rules, and **127** unresolved rows. The
+follow-on sweep added Amul Vanilla Royale, Davidoff Espresso 57, Go Zero Raspberry Duet,
+Pluckk Frozen Mixed Berries, Sweet Karam Andhra Murukku, Tata Sampann whole green moong,
+and Everest Coriander. Seven additional panels are now retained with the new PCF mismatch
+disclosure rule: values within 10% stay unmarked; values above 10% display `*` while keeping
+the source calories and macros unchanged.
+
+The focused catalogue and mismatch tests pass **50/50 checks**. The previous full chain passed
+**226/226 checks** (56 JavaScript/render/service
+and 170 TypeScript) and the lint gate passes. The first sandboxed run could not bind
+temporary localhost health-check servers; the same commands were rerun with local socket
+access and passed. No release, deployment, commit, push, or live household-data action was
+performed.
+
+**2026-09-08 merchant-photo continuation:** Added seven more exact title rules from
+merchant/label imagery: refreshed HERSHEY'S Chocolate Syrup and added Zoff Tandoori Chicken
+Marinade Mix, NOICE Mango Kombucha, NOICE Pineapple Kombucha, NOICE Kokum Jeera Soda, NOICE
+Fresh Lime Soda, and Society Tea Leaf Tea. Six new catalogue records bring the current total
+to **244 foods**, **164** exact retailer-title rules, and **120** unresolved rows. Combos remain
+out of scope as matches; a combo image was used only when its standalone item's own back label
+was legible. The focused suite and the full chain were rerun after this continuation: **50/50**
+focused checks and **226/226** full checks passed, with lint clean. No release or deployment
+was performed.
+
+**2026-09-08 label continuation:** Added seven more exact title rules and catalogue records:
+Fresh Export Eggs, Sweetmate Monk Fruit Natural Sweetener, Zeeero Monk Fruit with Allulose,
+Del Monte Thousand Island Dressing, NOICE Fresh Malai Paneer, NOICE Idli Dosa Batter, and
+NOICE Punjabi Garlic Kulcha, plus Sweet Karam Coffee Kai Murukku and Breadberry Berry Buns. The
+working catalogue is now **253 foods**, **173** exact retailer-title rules, and **110** unresolved rows. The zero-calorie Zeeero panel retains its
+printed 4.9 g carbohydrate and therefore displays the requested `*` mismatch marker under
+the 4/4/9 comparison; no values were back-calculated. No release or deployment was performed.
+
+**2026-09-09 exact branded continuation:** Added Tata Sampann Unpolished Moong Dal Chilka,
+Nutri Hatch White Eggs, and ZOFF Green Cardamom as three further exact product-level matches,
+taking the working catalogue to **256 foods**, **177** exact retailer-title rules, and **107**
+unresolved rows. The Tata Chilka record remains separate from yellow split moong because its
+panel is different. Nutri Hatch and ZOFF retain their retailers' published calorie values
+despite their macro gaps and therefore get the automatic `*` marker. No release or deployment
+was performed.
+
+**2026-09-19 exact manufacturer-guide continuation:** Added Theobroma Cheese Crackers from
+the brand's official August 2026 nutrition-and-allergen guide. The exact 100 g product panel
+declares calories, protein, carbohydrate, and fat, but not fibre. The working catalogue is
+now **257 foods**, **178** exact retailer-title rules, and **106** unresolved rows. No release
+or deployment was performed.
+
+**2026-09-19 exact NOICE label continuation:** Added NOICE Jeera Coriander Kulcha from the
+official product-page nutrition image. The exact Instamart title confirms the 150 g × 2 pack;
+the official panel declares 273 kcal, 8.31 g protein, 50.77 g carbohydrate, and 4.12 g fat
+per 100 g, with fibre not declared. The working catalogue is now **258 foods**, **179** exact
+retailer-title rules, and **105** unresolved rows. No release or deployment was performed.
+
+**2026-09-22 raw/open-ingredient continuation:** Added a separate Reference-tier matcher for
+86 unambiguous raw/open-ingredient purchase titles: fresh produce, herbs, eggs, raw boneless
+chicken liver/leg/thigh, raw peanuts, makhana, seedless tamarind, and dried whole chilli.
+These are open-ingredient identities, not branded label claims. The catalogue is now **260
+foods**, with **179 exact** product rules plus **86 Reference** rules; **19** branded or
+variable-form purchase rows remain unresolved. Combos, prepared foods, bakery/snack
+formulations, electrolyte variety packs, and bone-in mixed cuts were deliberately held.
+No release or deployment was performed.
 
 **Design fix mid-session (see §5, 2026-09-04):** caught treating a pack size as a second catalogue record (`coca-cola-zero` + `coca-cola-zero-250`). Merged, and added `PackSize`/`usablePackSizes()` (`nutrition-data.ts`) plus `.pack-size-chips` in the quantity editor (`page.tsx` ~1637) — a chip fills a real volume/weight, nutrition math untouched. This retroactively unlocked ~15 already-researched-but-unmatched products (Lay's Magic Masala, Kurkure Masala Munch, Cadbury Nutties/Dairy Milk, ACT II, Slurrp Farm Banana Oat, Tang, Get-A-Way, Health Factory Pizza Base) with zero new research, since their titles were only missing a pack size, never the identity.
 
@@ -839,19 +963,39 @@ KP asked for real merchant-verified nutrition on cardIQ purchases, product by pr
 
 **Verified:** `npm test` 165/165, `npm run lint` clean, both re-run after the session's final edit. Failure-injection confirmed for the pack-size duplicate-detection test (re-added the old `coca-cola-zero-250`, watched 2 tests go red, removed it) and the `isFoodLike` fix. **Not yet deployed** — commit only.
 
+### §6.1 Session state — 2026-09-27, sharing-readiness audit
+
+**Verdict: do not endorse trainer/friend sharing yet.** The full suite passes **229
+checks** (56 render/service + 173 TypeScript), lint passes, and the live Mini's page
+and six referenced assets load. Additional controlled failure probes and disposable
+desktop/390px browser flows exposed data-loss, quantity, planning and reporting
+defects that the current suite does not cover. Evidence, scope limits and ordered
+acceptance gates are frozen in [the audit report](docs/audits/2026-09-27/REPORT.md).
+
+No application repair, deployment or production diary write was performed. Existing
+uncommitted catalogue research remains intact. Browser testing used a separate
+temporary database and a new disposable profile, not the household database.
+Authentication remains a previously parked household design choice; the new intended
+trainer/friend audience requires an explicit sharing model before widening access.
+
 ## §7 Known Issues and deferred scope
 
 | Item | State | Resolution point |
 |---|---|---|
 | Permanent product name | **Nourish** | Canonical product and repository name used by the app, service and current instructions. |
 | `/nourish` rendered but all browser assets returned 404 after restart | **Fixed and released 2026-09-27** | Vinext emits base-path-prefixed build assets while serving those hashed files at `/assets`; the front door now translates only `/nourish/assets/*`. Public files genuinely live under `/nourish` and retain that prefix. Health checks request the exact URL emitted into HTML, so the old false-green cannot recur. |
+| Sharing-readiness data safety | **Release blockers found 2026-09-27** | Delayed pull loses intervening edits; stale devices reverse corrections; reset data resurrects on sync. See audit D01–D03; repair with permanent failing-current-behaviour regressions and mounted two-client acceptance. |
+| Intake, planning and progress correctness | **Release blockers found 2026-09-27** | Egg piece shortcuts select grams; saved-meal plan success is false; calendar trends count records; past months/backfill/correction are incomplete; snapshot-only edits fail; meal aggregation drops uncertainty. See audit H01–H07. |
+| Profile/photo cleanup and independent recovery | **Open, audit D05/D06/D14** | Deleted-profile photos remain readable; replacement/namespacing have failure cases; local 50-version history is not an independently proven backup. Complete cleanup and an off-machine restore drill including photos. |
+| Trainer/friend privacy and ownership | **Unsupported in current household model** | Network access permits reading/changing all profiles and household purchases. Wife's profile separation is not private-account isolation. No access was expanded; decide explicit read-only trainer/private friend scope before implementing security changes. |
+| Remaining audit reliability and usability cases | **Open, enumerated** | Restore collisions/person identity, response-body failure, deleted profiles/weights, capacity, corrupt JSON, premature saved status, small quantities, filter scope, targets/completeness and accessibility: [audit report](docs/audits/2026-09-27/REPORT.md). |
 | Undo toast button was dead on tap | **Fixed 2026-09-02** | `.toast` is `pointer-events: none` and `.toast-undo` inherited it, so every Undo in the app fell through to the panel behind. Fixed with `pointer-events: auto` and a 44px target; asserted in `tests/rendered-html.test.mjs`. Second instance of this bug class after `fd65693` — **any new control drawn inside a click-through overlay must be hit-tested, not just rendered.** |
-| Restore decisions share the 1000-slot deletion budget | Open, accepted | `removalDecisions` stores `removed: false` restores alongside real tombstones under one `MAX_REMOVED_IDS` cap, so heavy delete/Undo churn evicts the oldest decisions sooner than tombstones alone would. Bounded and safe; revisit only if the cap is ever approached. |
+| Restore decisions share the 1000-slot deletion budget | Open; safety claim challenged by 2026-09-27 audit | `removalDecisions` stores restores alongside tombstones under one cap. A controlled capacity probe evicted an old deletion decision and resurrected its stale log. See audit D11; do not call truncation universally safe. |
 | Delete/restore ordering trusts the wall clock | Open, accepted | `{ removed, at }` is last-writer-wins on `Date.now()`, so a device with a badly wrong clock wins permanently, and a future-dated `at` from another device is accepted on parse. Standard trade-off for this sync model; documented rather than solved. |
 | Exact calorie/macro target and personal dietary constraints | **Editable and persisted per person; constraints still open** | Calorie, protein, carbohydrate and fat targets are user-controlled and sync independently. Medical/allergy constraints remain separate reviewed scope. |
 | Nandini and Epigamia seed entries rely on current label mirrors | Needs exact-pack confirmation | Reconcile barcode/variant and pack photo during cardIQ import before promotion |
 | cardIQ purchase snapshot cannot refresh | **External blocker found 2026-09-27; prior snapshot remains usable** | Nourish serves the saved 2026-09-09 snapshot correctly, but cardIQ's configured Supabase hostname now returns authoritative `NXDOMAIN`, so `npm run import:cardiq` cannot fetch newer orders. This is a cardIQ/Supabase project issue, not a Nourish routing or credential-file issue; replace/restore that project before refreshing the snapshot. |
-| 231 food purchase rows are deliberately not auto-linked | Open, enumerated (was 262 before 2026-09-04/05, 175 before that) | Exact Brand + Item + Variant/form identity was accepted for 53 match rules covering 150 catalogue foods — pack size is no longer required in the title (§5, 2026-09-04). The complete unresolved list is generated in `data/UNMATCHED_CARDIQ_FOODS.md` (`npm run docs:cardiq`); mostly raw produce (never auto-linked by design, no brand to verify), bone-in chicken cuts (bone weight varies too much to guess), and single-purchase regional snacks/local bakeries with no printed panel found anywhere (checked, not assumed — e.g. Iyengar's Bakery Rusk, Brik Oven Sourdough). |
+| 19 food purchase rows remain deliberately unresolved | Open, enumerated (was 105 before the 2026-09-22 Reference continuation) | Exact Brand + Item + Variant/form identity is accepted for 179 rules covering 258 packaged catalogue foods; 86 explicitly identified raw/open-ingredient titles use separate Reference-tier rules and 2 additional Reference records bring the catalogue to 260 foods. The complete unresolved list is generated in `data/UNMATCHED_CARDIQ_FOODS.md` (`npm run docs:cardiq`); the remainder is combos, variable bone-in cuts, prepared/bakery/snack formulations, electrolyte variety packs, and one prepared samosa with no exact panel. |
 | Pack size was modelled as a second catalogue record | **Fixed 2026-09-04** | `coca-cola-zero`/`coca-cola-zero-250` duplicated one formulation's panel across two records — caught mid-session. `packSizes`/`usablePackSizes()` + tap-to-fill pack chips (`.pack-size-chips`) replace it; a chip only ever sets a real logged amount, nutrition math is untouched. `tests/catalogue-integrity.test.ts` scans the whole catalogue for this duplication pattern so it can't silently return. |
 | `isFoodLike()`'s non-food filter missed plurals | **Fixed 2026-09-05** | `"garbage bag"` (singular, whole-word match) never caught a title printed `"...Garbage Bags..."`, so Scotch Brite scrubbers and Ezee garbage bags were reaching the food-research list on Instamart/BigBasket. Added the missing terms with a regression test. |
 | cardIQ importer 404'd on the live service | **Fixed 2026-09-03; on the Mini by 2026-09-27** (the auto-refreshing snapshot is released, per the Status line; refreshes are now blocked by the Supabase row above) | The importer itself worked; nobody had ever run it on the Mac Mini, and its gitignored output was therefore never in any release. `npm run release` now refreshes the snapshot itself before building; a failure warns instead of blocking the release. Confirmed the Mac Mini has cardIQ credentials, so a real `npm run release` there closes this — that release action was deliberately not taken without KP's go-ahead. |
@@ -859,7 +1003,7 @@ KP asked for real merchant-verified nutrition on cardIQ purchases, product by pr
 | Weight chart forced a scroll even for a handful of sparse entries | **Fixed 2026-09-03, same-day addendum, not yet deployed** | 5 real entries spread across 23 days forced a 966px scrolling chart, because width was proportional to elapsed time rather than point count — "a sticky, fixed scrollable piece of crap" per KP. Points are now spaced evenly by index instead, and a 1W/1M/6M/1Y/All range filter (`.segmented`, same control Trends uses) scopes the chart. Zero pixel overlaps at every range, stress-tested with 365 daily entries. |
 | "Energy rhythm" duplicated the diary timeline with overlapping day-letter labels | **Removed 2026-09-03** | Its absolutely-positioned labels had no reserved space and bled into whatever sat beneath — the concrete example KP flagged. Removed outright. A full-app rendered-bounding-box audit followed and found no other overlap, except one unrelated pre-existing bug below. |
 | Energy card's in-card "+ Log food" collided with the floating mobile one | **Fixed 2026-09-03** | Both buttons call the identical `openFoodLogger()` action and landed in the same bottom-right corner on a phone — found by the overlap audit above, not by the original report. The redundant in-card button is hidden on mobile rather than repositioned. |
-| Food photos cover 54 of 123 foods; 69 use drawn icons | Open, deliberately | Add a photo only after exact brand/product/variant/pack or raw/cooked form is visually confirmed. Unsafe automatic retailer/free-text sourcing stays retired. |
+| Food photos cover 55 of 257 foods; 202 use drawn icons | Open, deliberately | Add a photo only after exact brand/product/variant/pack or raw/cooked form is visually confirmed. Unsafe automatic retailer/free-text sourcing stays retired. |
 | Browser file-picker acceptance for food-photo cancel/backdrop cleanup | Deferred safely | Uploading a local file requires action-time approval. Source and server regressions cover the cleanup; perform one manual disposable-database acceptance pass before a release that changes this area again. |
 | Full Control UX/data-safety pass | **Released 2026-09-03** | Checkpoints A–F record the audit, repairs, adversarial tests and browser passes. Runtime commit `eb98c55` has 217 passing checks and is the Mac Mini release. |
 | Catalogue thumbnails are fetched from `bbassets.com` while rendering | **Resolved and browser-checked 2026-09-02** | Catalogue cards auto-load only bundled or Nourish-managed photos and otherwise use the drawn icon. Opening the logger on insecure HTTP produced zero third-party image requests. |
@@ -980,6 +1124,15 @@ the next broad UI feature. The diary API has no authentication by design.
 
 ### Current handoff
 
+**Latest: 2026-09-27 audit, not sharing-ready.** Read
+[the frozen evidence report](docs/audits/2026-09-27/REPORT.md), especially D01–D06 and
+H01–H07, before a repair or release. Ordinary logging, quantity correction, Undo,
+profile switching, targets and reload worked with disposable browser data. Broader
+claims about sync preserving corrections, complete History correction, saved-meal
+planning, truthful persistence status and non-evicting capacity are not supported.
+(This audit was done in the laptop's working tree. It merged back into `main`, together
+with the Mini's 2026-09-27 release below, during the 2026-11-29 new-Mac restore.)
+
 Runtime commit `086f369` is on GitHub and the Mac Mini. The 2026-09-27 release repaired
 the `/nourish` base-path boundary end to end: the page, all six emitted build assets,
 bundled food images, favicon, cardIQ snapshot and both direct/prefixed diary health routes
@@ -1006,24 +1159,24 @@ restore intent. Each profile also owns editable calorie/macro targets, a weight 
 honest Mini/browser persistence state. Capacity limits refuse unsafe changes rather than
 evicting unrelated data.
 
-The final suite has **217 passing checks** (55 JavaScript/render/service, 162 TypeScript),
-with clean lint and diff checks. Production browser geometry is clean at 375 px and 414 px
-across every primary Plan/Track surface, Log Food and Settings, and the final target check at
-390 px has no horizontal overflow. The Mac Mini serves frozen snapshot
-`2026-09-03T10-17-08-043Z` through launchd on port 3902; the external health check loads the
-page and all six referenced code assets. The final browser inspection was read-only, and the
-profile state fingerprint matched exactly before and after release.
+The working tree at `eca1f52` plus prior uncommitted research has **229 passing
+checks**, clean lint, and additional probes that reproduce defects. The Mini remains
+available on port 3902; its page and six assets load. The last documented frozen
+snapshot is `2026-09-03T10-17-08-043Z`; this audit did not establish runtime SHA or
+deploy the local changes. No household diary or live permission was changed.
 
 Worth doing next, in order:
 
-1. **Resolve purchases only from exact evidence.** In progress: 2026-09-04/05 session took the catalogue 123→150 foods and exact match rules 18→53, plus fixed pack size being modelled as a second record — see §6.1 "cardIQ nutrition research + pack-size rework" for the full detail and §5 for the design decision. 231 rows remain in `data/UNMATCHED_CARDIQ_FOODS.md` (`npm run docs:cardiq` regenerates it), mostly raw produce, bone-in chicken cuts, and regional snacks with no printed panel found anywhere. Continue with physical pack photos, barcodes, or exact retailer pages. Never restore category/reference auto-matching just to shrink the queue. **Not yet deployed to the Mac Mini** — commit only, `npm run release` has not run there for this change.
-2. **Split the large UI ownership boundaries.** Extract Plan, Track, logger, and their styles before another broad UI feature; preserve behaviour with the current 217-check suite and mobile geometry checks.
-3. **Complete off-machine backup hardening.** SQLite persistence and 50-version local history exist; add encrypted off-machine snapshots and perform a real restore drill.
-4. **Enter each person's preferred targets.** The controls and storage are ready; a profile
-   remains honestly labelled Placeholder only until that person chooses their own numbers.
+1. **Protect existing diaries first.** Reproduce and repair delayed-pull loss, stale correction overwrite and reset resurrection, followed by status/retry/capacity/weight cases. Tests must fail the current behaviour before repair, then drive mounted two-client flows. Do not combine a broad UI refactor with these fixes.
+2. **Correct intake and everyday flows.** Egg basis/shortcuts, meal uncertainty, snapshot editing, small quantities, saved-meal planning, historical access/backfill and calendar windows. Recheck unsupported Reference form assumptions against merchant evidence; `*` permits calorie/macro disagreement, not an invented unit conversion.
+3. **Decide the sharing boundary.** Recommend private friend ownership and explicit read-only trainer access. This is new design/security scope; no authentication or network exposure was changed during the audit.
+4. **Complete recovery and acceptance.** Independent encrypted backups plus a diary/photo restore drill; photo atomicity/cleanup; phone and keyboard flows; actual deployed insecure-HTTP acceptance after an approved `npm run release`.
+5. **Resume catalogue work without broad claims.** Working research has 260 foods, 179 exact title rules, 86 Reference rules and 19 unresolved rows. Merchant carousel first, then brand/manufacturer; precise open-ingredient identity/form only for Reference. Combos remain outside ordinary matching. Neither all panels nor every Reference mapping was independently re-audited this session; changes remain undeployed.
 
-Authentication/security remains explicitly parked by KP. cardIQ stays connected only through
-the documented narrow import contract, without payment or address data.
+Authentication was parked for household use; the trainer/friend request exposes the
+limits of that decision. Do not grant access as an audit side effect. cardIQ remains
+connected through the narrow import contract without payment or address data, but
+its food-purchase snapshot is visible to every profile with app access.
 
 ## §10 Deployment
 

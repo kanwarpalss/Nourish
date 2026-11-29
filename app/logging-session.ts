@@ -279,6 +279,9 @@ export function cloneUserMeal(meal: UserMeal): UserMeal {
 /** One aggregate diary row backed by expandable component snapshots. */
 export function userMealToNutritionItem(meal: UserMeal, trust: NutritionItem["source"]["trust"] = "Personal"): NutritionItem {
   const totals = userMealTotals(meal);
+  const fibreUnknown = meal.components.some((food) => food.fiberDeclared === false);
+  const componentMismatch = meal.components.some((food) => food.energyMacroMismatch === true);
+  const largestMismatch = Math.max(0, ...meal.components.map((food) => food.energyMacroDifferencePercent ?? 0));
   return {
     id: meal.id,
     name: meal.name,
@@ -287,6 +290,8 @@ export function userMealToNutritionItem(meal: UserMeal, trust: NutritionItem["so
     amount: 1,
     unit: "serving",
     ...totals,
+    ...(fibreUnknown ? { fiberDeclared: false } : {}),
+    ...(componentMismatch ? { energyMacroMismatch: true, energyMacroDifferencePercent: largestMismatch } : {}),
     category: "Meal",
     availability: "Saved meal",
     aliases: meal.components.flatMap((food) => [food.name, food.brand, ...food.aliases]),

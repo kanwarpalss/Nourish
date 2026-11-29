@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { foodImageUrlForDisplay, foodPhotoKeyFromUrl, foodPhotoUrl, isAutoLoadedFoodImage, isFoodPhotoUrl } from "../app/log-photos";
-import { calculateMealNutrition, meals, numericTags, nutritionItems } from "../app/nutrition-data";
-import { estimateSatiety, getBangaloreClock, getEnergyRunway, getLoggingUnits, getNutritionDelta, getQuantityLimit, hasNutritionTarget, isQuantityValid, matchesNutritionTarget, matchesRecipe, satietyLabel, scaleNutrition, scaleNutritionForUnit, sumLoggedNutrition, sumNutritionDetails } from "../app/prototype-logic";
+import { calculateMealNutrition, meals, nutritionEnergyDifferencePercent, nutritionItems, numericTags } from "../app/nutrition-data";
+import { clampQuantityForUnit, estimateSatiety, getBangaloreClock, getEnergyRunway, getLoggingUnits, getNutritionDelta, getQuantityLimit, hasNutritionTarget, isQuantityValid, matchesNutritionTarget, matchesRecipe, satietyLabel, scaleNutrition, scaleNutritionForUnit, sumLoggedNutrition, sumNutritionDetails } from "../app/prototype-logic";
 
 test("food-photo cache-busting keeps the original storage key for later edits", () => {
   const foodId = "photo_key-42";
@@ -101,6 +101,16 @@ test("quantity limits block absurd entries while keeping useful serving ranges",
   assert.equal(isQuantityValid("scoop", 0.25), true);
   assert.equal(isQuantityValid("scoop", 10.01), false);
   assert.equal(isQuantityValid("serving", Number.POSITIVE_INFINITY), false);
+});
+
+test("quantity clamp preserves measured oil and fractional pieces instead of using the UI step as a floor", () => {
+  assert.equal(clampQuantityForUnit("g", 2), 2);
+  assert.equal(clampQuantityForUnit("ml", 0.5), 0.5);
+  assert.equal(clampQuantityForUnit("piece", 0.5), 0.5);
+  assert.equal(clampQuantityForUnit("g", 5001), 5000);
+  assert.equal(clampQuantityForUnit("g", 0), 0.01);
+  assert.equal(clampQuantityForUnit("g", Number.NaN), 0.01);
+  assert.equal(clampQuantityForUnit("unknown", 2), 0);
 });
 
 test("editing a logged quantity applies only the nutrition difference", () => {
@@ -307,81 +317,46 @@ test("failure injection: a badge cannot survive an ingredient change that breaks
   assert.equal(numericTags({ protein: lowFat.protein, fat: 10.1, fiber: lowFat.fiber }).includes("Low fat"), false);
 });
 
-/**
- * Foods whose published energy legitimately disagrees with the general 4/4/9 factors.
- * USDA applies food-specific Atwater factors to cocoa, which are materially lower than the
- * general ones, so the general calculation overstates it by design.
- *
- * noice-chocolate-fudge-whey-protein-bar's own printed panel (146 kcal; 10 g protein,
- * 18.61 g carbohydrate, 7.88 g fibre, 3.57 g fat) is 15.2 kcal over the general formula,
- * just past the 14.6 kcal tolerance for a Label mirror. Its fibre source is almost entirely
- * fructo-oligosaccharides (prebiotic fibre), which FSSAI/Indian panels commonly credit at
- * closer to 1 kcal/g rather than the general 2 kcal/g used here — a declared-ingredient
- * reason for the panel's own arithmetic to disagree with the generic calculation, the same
- * class of exemption as cocoa's food-specific Atwater factors.
- */
-const ENERGY_CHECK_EXEMPT = new Set(["cocoa", "noice-chocolate-fudge-whey-protein-bar"]);
-
-/** protein x4 + available carbs x4 + fat x9 + fibre x2, the general Atwater calculation. */
-function calculatedEnergy(food: { protein: number; carbs: number; fat: number; fiber: number }) {
-  return food.protein * 4 + Math.max(0, food.carbs - food.fiber) * 4 + food.fat * 9 + food.fiber * 2;
-}
-
-/**
- * A packaged product's panel is one manufacturer's own arithmetic and should agree with
- * itself closely. A raw food's published energy comes from a composition table that may use
- * food-specific factors, and low-calorie vegetables swing wildly in percentage terms over a
- * 2 kcal difference, so those get a much looser bound.
- */
-function energyTolerance(food: { calories: number; source: { trust: string } }) {
-  const packaged = food.source.trust === "Official label" || food.source.trust === "Label mirror";
-  return packaged ? Math.max(10, food.calories * 0.1) : Math.max(15, food.calories * 0.25);
-}
-
-test("no catalogue food's calories contradict its own macros", () => {
-  // This is what makes it safe to transcribe a panel found online: a value that does not
-  // agree with itself never reaches KP. It is a smell test, not a precision instrument.
-  const offenders: string[] = [];
+test("catalogue retains panel values and marks only packaged calorie-macro gaps above 10%", () => {
   for (const food of nutritionItems) {
-    if (ENERGY_CHECK_EXEMPT.has(food.id) || food.calories === 0) continue;
-    const calculated = calculatedEnergy(food);
-    if (Math.abs(calculated - food.calories) > energyTolerance(food)) {
-      offenders.push(`${food.id} [${food.source.trust}]: states ${food.calories} kcal, macros compute to ${calculated.toFixed(1)}`);
-    }
+    const difference = nutritionEnergyDifferencePercent(food);
+    assert.equal(food.energyMacroDifferencePercent, difference, `${food.id}: stored difference must be derived from the panel`);
+    const packaged = food.source.trust === "Official label" || food.source.trust === "Label mirror";
+    assert.equal(food.energyMacroMismatch, packaged && difference > 10, `${food.id}: mismatch marker must follow the 10% rule`);
   }
-  assert.deepEqual(offenders, [], `implausible catalogue entries:\n${offenders.join("\n")}`);
+  assert.equal(nutritionItems.find((food) => food.id === "amul-vanilla-royale")?.energyMacroMismatch, false, "a matching panel stays unmarked");
+  assert.equal(nutritionItems.find((food) => food.id === "davidoff-espresso-57")?.energyMacroMismatch, true, "a retained high-gap panel is marked");
+  assert.equal(nutritionItems.find((food) => food.id === "go-zero-raspberry-duet")?.energyMacroMismatch, true, "a serving-panel gap is marked");
+  assert.equal(nutritionItems.find((food) => food.id === "zeeero-monk-fruit")?.energyMacroMismatch, true, "zero-calorie allulose carbs are visibly marked under the 4/4/9 check");
+  assert.equal(nutritionItems.find((food) => food.id === "sweetmate-monk-fruit")?.energyMacroMismatch, false, "an all-zero sweetener panel stays unmarked");
+  assert.equal(nutritionItems.find((food) => food.id === "tata-sampann-moong-chilka")?.energyMacroMismatch, false, "the Tata Moong Chilka panel reconciles with its macros");
+  assert.equal(nutritionItems.some((food) => food.id === "nutri-hatch-white-eggs"), false, "a disputed basis cannot be made loggable by an asterisk");
+  assert.equal(nutritionItems.find((food) => food.id === "zoff-green-cardamom")?.energyMacroMismatch, true, "the Zoff cardamom retailer calorie/macro gap is visibly marked");
+  assert.equal(nutritionItems.find((food) => food.id === "theobroma-cheese-crackers")?.energyMacroMismatch, false, "the official Theobroma Cheese Crackers panel reconciles with its macros");
+  assert.equal(nutritionItems.find((food) => food.id === "noice-jeera-coriander-kulcha")?.energyMacroMismatch, false, "the official NOICE Jeera Coriander Kulcha panel reconciles with its macros");
 });
 
-test("failure injection: bad transcribed values are caught at the tier they arrive in", () => {
+test("failure injection: a changed calorie value crosses the visible mismatch threshold", () => {
   const paneer = nutritionItems.find((food) => food.id === "paneer-whole-milk");
   assert.ok(paneer);
-  const passes = (food: { calories: number; protein: number; carbs: number; fat: number; fiber: number; source: { trust: string } }) =>
-    Math.abs(calculatedEnergy(food) - food.calories) <= energyTolerance(food);
-
-  assert.equal(passes(paneer), true, "the real entry must pass");
-  // A dropped or added digit, the most likely transcription slip.
-  assert.equal(passes({ ...paneer, calories: 29.6 }), false);
-  assert.equal(passes({ ...paneer, calories: 2960 }), false);
-
-  // The Yogabar figures found while researching: 210 kcal against macros computing to 238.5.
-  // At 13.6% they clear the loose bound for raw foods but fail the packaged bound, which is
-  // the tier such a value would actually arrive in. This is why it was not entered.
-  const yogabar = { calories: 210, protein: 26, carbs: 28, fat: 2.5, fiber: 0 };
-  assert.equal(passes({ ...yogabar, source: { trust: "Label mirror" } }), false, "a packaged panel that disagrees with itself must be rejected");
-  assert.equal(passes({ ...yogabar, source: { trust: "Reference" } }), true, "and the raw-food bound is deliberately looser, which is why tier matters");
+  assert.equal(nutritionEnergyDifferencePercent(paneer) <= 10, true, "the real entry is within tolerance");
+  assert.equal(nutritionEnergyDifferencePercent({ ...paneer, calories: 29.6 }) > 10, true);
+  assert.equal(nutritionEnergyDifferencePercent({ ...paneer, calories: 2960 }) > 10, true);
+  assert.equal(nutritionEnergyDifferencePercent({ calories: 0, protein: 0, carbs: 4.9, fat: 0 }) > 10, true, "zero calories with listed macros is a mismatch");
+  assert.equal(nutritionEnergyDifferencePercent({ calories: 0, protein: 0, carbs: 0, fat: 0 }), 0, "zero calories with zero macros is consistent");
 });
 
 test("an unverified product variant does not borrow a verified one's numbers", () => {
   const ids = nutritionItems.map((food) => food.id);
   // Unsweetened and Barista are both now confirmed by their own retailer panel photos and
   // must stay distinct records — Barista is a real formulation (56 kcal, 3 g fat per 100 ml),
-  // not the Unsweetened panel copied across. A flavoured or Caramel variant with no panel
-  // of its own must still stay without macros rather than inherit either one.
+  // not the Unsweetened panel copied across. Caramel now has its own retailer panel; a
+  // different unverified flavour must still stay without macros rather than inherit either one.
   assert.ok(ids.includes("so-good-oat-unsweetened"));
   const barista = nutritionItems.find((food) => food.id === "so-good-oat-barista");
   assert.ok(barista);
   assert.notDeepEqual({ calories: barista.calories, fat: barista.fat }, { calories: nutritionItems.find((food) => food.id === "so-good-oat-unsweetened")!.calories, fat: nutritionItems.find((food) => food.id === "so-good-oat-unsweetened")!.fat }, "Barista must carry its own numbers, not Unsweetened's");
-  assert.equal(nutritionItems.some((food) => food.id.includes("caramel")), false);
+  assert.equal(nutritionItems.some((food) => food.id === "so-good-oat-vanilla"), false);
   // Zero Sugar is one record covering every pack, and must not be generalized to another cola.
   const cola = nutritionItems.find((food) => food.id === "coca-cola-zero");
   assert.ok(cola && cola.calories === 0);

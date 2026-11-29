@@ -12,7 +12,7 @@ import {
   withDayLogs,
   wouldDropOldestDay,
 } from "../app/local-nutrition-state";
-import { recentDayKeys, resolveLoggedFood, summariseDay, summariseHistory, summariseTrend } from "../app/day-history";
+import { recentDayKeys, resolveLoggedFood, summariseDay, summariseHistory, summariseTrend, trendDaysInWindow } from "../app/day-history";
 import { nutritionItems } from "../app/nutrition-data";
 import { userMealToNutritionItem, type UserMeal } from "../app/logging-session";
 import { scaleNutritionForUnit } from "../app/prototype-logic";
@@ -141,9 +141,44 @@ test("an undeclared fibre panel stays unknown in day and trend summaries", () =>
   const day = summariseDay({ dayKey: "2026-08-10", logs: [{ foodId: "bambino-vermicelli", amount: 100 }] });
   assert.equal(day.fiber, 0, "the known subtotal remains numeric for arithmetic");
   assert.equal(day.fiberUnknownEntries, 1, "zero must not be presented as a declared fibre value");
-  const trend = summariseTrend([day], 7, 2000);
+  const trend = summariseTrend([day], 7, 2000, "2026-08-10");
   assert.equal(trend.fiberUnknownDays, 1);
   assert.equal(trend.average?.fiber, 0);
+});
+
+test("a grouped diary snapshot keeps component warnings after reload", () => {
+  const skyr = nutritionItems.find((item) => item.id === "milkymist-skyr");
+  const mismatch = nutritionItems.find((item) => item.id === "zeeero-monk-fruit");
+  assert.ok(skyr && mismatch?.energyMacroMismatch);
+  const meal: UserMeal = { id: "usermeal-skyr", name: "Skyr bowl", createdAt: "2026-09-26", components: [skyr, mismatch] };
+  const snapshot = userMealToNutritionItem(meal);
+  const summary = summariseDay({ dayKey: "2026-09-26", logs: [{ foodId: snapshot.id, amount: 1, snapshot, mealSnapshot: meal }] });
+  assert.equal(summary.fiberUnknownEntries, 1);
+  assert.equal(summary.fiber, 0, "zero remains a known subtotal, not a declaration");
+  const saved = withDayLogs(emptyNutritionState(), "2026-09-26", [{ foodId: snapshot.id, amount: 1, snapshot, mealSnapshot: meal }]);
+  const reloaded = parseSavedNutritionState(stringifySavedNutritionState(saved));
+  const restoredSnapshot = logsForDay(reloaded, "2026-09-26")[0]?.snapshot;
+  assert.equal(restoredSnapshot?.fiberDeclared, false, "a reload cannot turn unknown fibre into a declared zero");
+  assert.equal(restoredSnapshot?.energyMacroMismatch, true, "a reload cannot remove a component label warning");
+  assert.equal(summariseDay(reloaded.days[0]).fiberUnknownEntries, 1);
+});
+
+test("calendar trend excludes old and future logs across month and year boundaries", () => {
+  const summaries = summariseHistory([
+    { dayKey: "2026-09-27", logs: [milk] }, // Today is not a completed historical day.
+    { dayKey: "2026-09-26", logs: [milk] },
+    { dayKey: "2026-09-21", logs: [egg] },
+    { dayKey: "2026-09-19", logs: [milk] },
+    { dayKey: "2026-01-01", logs: [milk] },
+  ]);
+  const days = trendDaysInWindow(summaries, 7, "2026-09-26");
+  assert.deepEqual(days.map((day) => day.dayKey), ["2026-09-26", "2026-09-21"]);
+  const window = summariseTrend(summaries, 7, 2000, "2026-09-26");
+  assert.equal(window.loggedDays, 2);
+  assert.equal(window.average?.calories, Math.round(((days[0].calories + days[1].calories) / 2) * 100) / 100);
+  assert.deepEqual(trendDaysInWindow(summariseHistory([
+    { dayKey: "2026-01-01", logs: [milk] }, { dayKey: "2025-12-26", logs: [egg] },
+  ]), 7, "2026-01-01").map((day) => day.dayKey), ["2026-01-01", "2025-12-26"]);
 });
 
 test("an entry naming a food that no longer exists is counted as unresolved, not as zero", () => {
@@ -161,7 +196,7 @@ test("trend averages use logged days only, never calendar days", () => {
     { dayKey: "2026-08-01", logs: [egg] },
   ];
   const summaries = summariseHistory(days);
-  const window = summariseTrend(summaries, 30, 2000);
+  const window = summariseTrend(summaries, 30, 2000, "2026-08-10");
   assert.equal(window.loggedDays, 3);
   assert.equal(window.windowDays, 30);
   const expected = Math.round((summaries.reduce((sum, day) => sum + day.calories, 0) / 3) * 100) / 100;
@@ -175,7 +210,7 @@ test("an empty window reports nothing rather than a zero average", () => {
   assert.equal(window.daysOnTarget, null);
   // A day with entries that all failed to resolve is not a logged day either.
   const ghost = summariseHistory([{ dayKey: "2026-08-10", logs: [{ foodId: "gone", amount: 1 }] }]);
-  assert.equal(summariseTrend(ghost, 7, 2000).average, null);
+  assert.equal(summariseTrend(ghost, 7, 2000, "2026-08-10").average, null);
 });
 
 test("days on target respect the tolerance and need a target to exist", () => {
@@ -185,8 +220,8 @@ test("days on target respect the tolerance and need a target to exist", () => {
   ];
   const summaries = summariseHistory(days);
   const target = summaries[0].calories;
-  assert.equal(summariseTrend(summaries, 7, target).daysOnTarget, 1, "only the day near the target counts");
-  assert.equal(summariseTrend(summaries, 7, null).daysOnTarget, null, "without a target there is nothing to be on");
+  assert.equal(summariseTrend(summaries, 7, target, "2026-08-10").daysOnTarget, 1, "only the day near the target counts");
+  assert.equal(summariseTrend(summaries, 7, null, "2026-08-10").daysOnTarget, null, "without a target there is nothing to be on");
 });
 
 test("recent day keys walk backwards across month and year boundaries", () => {

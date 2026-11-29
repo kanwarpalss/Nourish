@@ -261,6 +261,21 @@ test("a saved meal keeps its own snapshot when the source food later changes", (
   assert.deepEqual(userMealTotals(meal), { calories: 200, protein: 20, carbs: 10, fat: 5, fiber: 2 });
 });
 
+test("grouping retains undeclared fibre and any component label mismatch", () => {
+  const unknown = nutritionItems.find((item) => item.id === "milkymist-skyr");
+  const mismatch = nutritionItems.find((item) => item.id === "zeeero-monk-fruit");
+  assert.ok(unknown && mismatch?.energyMacroMismatch);
+  const meal = createUserMeal("Evidence mix", [
+    { key: "unknown", food: unknown }, { key: "mismatch", food: mismatch },
+  ], "evidence", "2026-09-27");
+  assert.ok(meal);
+  const grouped = userMealToNutritionItem(meal);
+  assert.equal(grouped.fiberDeclared, false);
+  assert.equal(grouped.energyMacroMismatch, true);
+  assert.equal(grouped.source.trust, "Personal");
+  assert.equal(grouped.calories, unknown.calories + mismatch.calories);
+});
+
 test("editing today's Meal clone never changes the reusable saved Meal", () => {
   const saved = createUserMeal("Usual breakfast", [{ key: "t1", food: food({ amount: 100, aliases: ["original"], conversions: [{ unit: "pack", basisAmount: 250 }], source: { label: "Original", url: "", trust: "Personal" } }) }], "clone", "2026-08-14");
   assert.ok(saved);
@@ -359,5 +374,4 @@ test("icon keywords match whole words, not fragments hiding inside longer ones",
   assert.equal(pick("Almonds"), "nut");
   assert.equal(pick("Eggs"), "egg");
 });
-
 

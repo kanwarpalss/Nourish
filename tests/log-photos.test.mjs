@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { Readable } from "node:stream";
+import { DatabaseSync } from "node:sqlite";
 import { createDiaryHandler, ensureFirstProfile, API_PREFIX } from "../server/diary-service.mjs";
 import { openDiaryStore, MAX_PHOTO_BYTES } from "../server/diary-store.mjs";
 
@@ -216,6 +217,61 @@ test("a food photo and a log photo with the same id never overwrite each other",
 
     assert.deepEqual((await call("GET", "/diary/kp/food/same-id/photo")).buffer, foodBytes);
     assert.deepEqual((await call("GET", "/diary/kp/log/same-id/photo")).buffer, logBytes);
+  });
+});
+
+test("crafted valid log id cannot share a filename with a food photo", async () => {
+  await withService(async ({ call }) => {
+    const food = Buffer.from("food-photo");
+    const meal = Buffer.from("meal-photo");
+    await call("PUT", "/diary/kp/food/x/photo", food, { "content-type": "image/jpeg" });
+    await call("PUT", "/diary/kp/log/food__x/photo", meal, { "content-type": "image/jpeg" });
+    assert.deepEqual((await call("GET", "/diary/kp/food/x/photo")).buffer, food);
+    await call("DELETE", "/diary/kp/log/food__x/photo");
+    assert.deepEqual((await call("GET", "/diary/kp/food/x/photo")).buffer, food);
+  });
+});
+
+test("failed replacement leaves the original photo and metadata intact", async () => {
+  await withService(async ({ store }) => {
+    const original = Buffer.from("original-photo");
+    store.savePhoto("kp", "lunch", original, "image/jpeg");
+    const before = store.listPhotos("kp");
+    const originalWrite = fs.writeFileSync;
+    fs.writeFileSync = () => { throw new Error("Injected full disk"); };
+    try { assert.throws(() => store.savePhoto("kp", "lunch", Buffer.from("replacement"), "image/jpeg"), /Injected full disk/); }
+    finally { fs.writeFileSync = originalWrite; }
+    assert.deepEqual(store.getPhoto("kp", "lunch")?.buffer, original);
+    assert.deepEqual(store.listPhotos("kp"), before);
+  });
+});
+
+test("a database failure during photo replacement preserves the old bytes", async () => {
+  await withService(async ({ store, databasePath }) => {
+    const original = jpegBytes();
+    store.saveFoodPhoto("kp", "oats", original, "image/jpeg");
+    const before = fs.readdirSync(path.join(path.dirname(store.path), "photos"));
+    const connection = new DatabaseSync(databasePath);
+    connection.exec("CREATE TRIGGER fail_photo BEFORE UPDATE ON food_photos BEGIN SELECT RAISE(ABORT, 'Injected failure'); END");
+    try {
+      assert.throws(() => store.saveFoodPhoto("kp", "oats", Buffer.from("replacement"), "image/jpeg"), /Injected failure/);
+      assert.deepEqual(store.getFoodPhoto("kp", "oats")?.buffer, original);
+      assert.deepEqual(fs.readdirSync(path.join(path.dirname(store.path), "photos")), before);
+    } finally { connection.close(); }
+  });
+});
+
+test("deleting a profile removes both kinds of photos and their URLs", async () => {
+  await withService(async ({ call, store }) => {
+    store.createProfile("wife", "Partner");
+    store.savePhoto("wife", "meal", jpegBytes(), "image/jpeg");
+    store.saveFoodPhoto("wife", "food", jpegBytes(), "image/jpeg");
+    assert.equal((await call("DELETE", "/profiles/wife")).status, 200);
+    assert.equal((await call("GET", "/diary/wife/log/meal/photo")).status, 404);
+    assert.equal((await call("GET", "/diary/wife/food/food/photo")).status, 404);
+    assert.equal(fs.readdirSync(path.join(path.dirname(store.path), "photos")).length, 0);
+    store.createProfile("wife", "Another person");
+    assert.deepEqual(store.listPhotos("wife"), {});
   });
 });
 

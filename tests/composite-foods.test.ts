@@ -52,6 +52,14 @@ test("a dish total equals the sum of its weighed parts", () => {
   assert.ok(built.fat >= 10, `oil must be included: ${built.fat} g fat`);
 });
 
+test("chicken sabzi asks for edible raw meat rather than gross bone-in pack weight", () => {
+  const sabzi = compositeFoods.find((composite) => composite.id === "chicken-sabzi");
+  assert.ok(sabzi);
+  assert.equal(sabzi.components[0]?.foodId, "chicken-thigh-boneless-raw");
+  assert.match(sabzi.note, /boneless|edible/i);
+  assert.doesNotMatch(sabzi.note, /how it is bought and weighed/i);
+});
+
 test("logging two chapatis doubles the dish, and re-editing keeps the one-serving basis", () => {
   const built = buildCompositeItem(chapati, chapati.components);
   const two = scaleNutrition(built, 2);
