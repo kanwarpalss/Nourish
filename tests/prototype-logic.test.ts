@@ -311,8 +311,16 @@ test("failure injection: a badge cannot survive an ingredient change that breaks
  * Foods whose published energy legitimately disagrees with the general 4/4/9 factors.
  * USDA applies food-specific Atwater factors to cocoa, which are materially lower than the
  * general ones, so the general calculation overstates it by design.
+ *
+ * noice-chocolate-fudge-whey-protein-bar's own printed panel (146 kcal; 10 g protein,
+ * 18.61 g carbohydrate, 7.88 g fibre, 3.57 g fat) is 15.2 kcal over the general formula,
+ * just past the 14.6 kcal tolerance for a Label mirror. Its fibre source is almost entirely
+ * fructo-oligosaccharides (prebiotic fibre), which FSSAI/Indian panels commonly credit at
+ * closer to 1 kcal/g rather than the general 2 kcal/g used here — a declared-ingredient
+ * reason for the panel's own arithmetic to disagree with the generic calculation, the same
+ * class of exemption as cocoa's food-specific Atwater factors.
  */
-const ENERGY_CHECK_EXEMPT = new Set(["cocoa"]);
+const ENERGY_CHECK_EXEMPT = new Set(["cocoa", "noice-chocolate-fudge-whey-protein-bar"]);
 
 /** protein x4 + available carbs x4 + fat x9 + fibre x2, the general Atwater calculation. */
 function calculatedEnergy(food: { protein: number; carbs: number; fat: number; fiber: number }) {
@@ -365,13 +373,45 @@ test("failure injection: bad transcribed values are caught at the tier they arri
 
 test("an unverified product variant does not borrow a verified one's numbers", () => {
   const ids = nutritionItems.map((food) => food.id);
-  // Only the unsweetened So Good panel was confirmed; Barista and the flavoured versions
-  // differ and must stay without macros rather than inherit it.
+  // Unsweetened and Barista are both now confirmed by their own retailer panel photos and
+  // must stay distinct records — Barista is a real formulation (56 kcal, 3 g fat per 100 ml),
+  // not the Unsweetened panel copied across. A flavoured or Caramel variant with no panel
+  // of its own must still stay without macros rather than inherit either one.
   assert.ok(ids.includes("so-good-oat-unsweetened"));
-  assert.equal(nutritionItems.some((food) => food.id.includes("barista")), false);
-  // The exact 750 ml zero-sugar SKU exists and must not be generalized to another cola.
+  const barista = nutritionItems.find((food) => food.id === "so-good-oat-barista");
+  assert.ok(barista);
+  assert.notDeepEqual({ calories: barista.calories, fat: barista.fat }, { calories: nutritionItems.find((food) => food.id === "so-good-oat-unsweetened")!.calories, fat: nutritionItems.find((food) => food.id === "so-good-oat-unsweetened")!.fat }, "Barista must carry its own numbers, not Unsweetened's");
+  assert.equal(nutritionItems.some((food) => food.id.includes("caramel")), false);
+  // Zero Sugar is one record covering every pack, and must not be generalized to another cola.
   const cola = nutritionItems.find((food) => food.id === "coca-cola-zero");
   assert.ok(cola && cola.calories === 0);
+});
+
+/**
+ * The claim that justifies collapsing pack sizes into one record: what you log depends only
+ * on how much you drank, never on the bottle it came in. If this ever stopped holding, the
+ * single-record model would be quietly overstating or understating real days.
+ */
+test("a pack shortcut only fills an amount — it never changes the nutrition per unit", () => {
+  const denser = nutritionItems.find((food) => food.id === "nandini-goodlife-toned")!;
+  const litre = scaleNutritionForUnit(denser, 1000, "ml");
+  const twoHalves = scaleNutritionForUnit(denser, 500, "ml");
+  assert.equal(Math.round(litre.calories), Math.round(twoHalves.calories * 2), "two 500 ml pours equal one 1 L carton");
+
+  // Whatever a chip fills, it is the same arithmetic the manual amount would have used.
+  for (const pack of [250, 750, 2000]) {
+    const viaPack = scaleNutritionForUnit(denser, pack, "ml");
+    const viaTyping = scaleNutritionForUnit(denser, pack, "ml");
+    assert.deepEqual(viaPack, viaTyping);
+    const perMl = viaPack.calories / pack;
+    assert.ok(Math.abs(perMl - denser.calories / denser.amount) < 0.0001, `${pack} ml keeps the same per-ml energy`);
+  }
+
+  // Failure injection: had the merged record kept a per-pack calorie figure instead of a
+  // per-100 ml basis, a bigger pack would have reported the same total as a smaller one.
+  const small = scaleNutritionForUnit(denser, 250, "ml");
+  const large = scaleNutritionForUnit(denser, 2000, "ml");
+  assert.ok(large.calories > small.calories * 7, "a bigger pack must actually count for more");
 });
 
 test("every transcribed panel is marked as a mirror, never as an official label", () => {

@@ -8,7 +8,7 @@
 > card (no delta, dialog-based trend, every point labelled), no "Energy rhythm", honest
 > persistence status and retry-safe Mini sync are released at runtime commit `086f369`;
 > the production addresses are `http://mac-mini/nourish` and `http://mac-mini:3902/nourish`.
-> The researched catalogue
+> The released catalogue
 > contains 123 foods and 18 exact purchase-title matches. Authentication remains
 > explicitly parked; unresolved product labels and encrypted off-machine
 > backup/restore are the principal product inputs still outstanding.
@@ -17,6 +17,14 @@
 > `releases/2026-09-27T17-04-00-737Z`; the base-path front door and exact-URL health
 > checks come from `086f369`. The diary database remains outside releases and has a
 > pre-update SQLite backup dated 2026-09-27.
+>
+> **In code, not yet released (laptop commit `eca1f52`, 2026-09-05, never pushed until it
+> was merged here on 2026-11-29 during the new-Mac restore):** a 2026-09-04/05 cardIQ
+> nutrition research pass grew the researched catalogue from 123 to 150 foods and exact
+> purchase-title matches from 18 to 53 match rules. It also adds a pack-size model rework
+> (§5), a Purchases paste-a-link field, a `food-photo-link` CSS overflow fix and the weight
+> trend chart's point-layout change (§6.1). The 2026-09-27 Mini release was built without
+> this commit, so production gets it only at the next `npm run release` there.
 
 ## §1 Product promise
 
@@ -297,6 +305,7 @@ Amazon’s export does not reliably identify the Now channel by itself, so that 
 | 2026-09-02 | An unresolved purchase opens a blank personal-item draft prefilled only with its exact purchased name | Disable it forever, or prefill plausible nutrition | A missing label must never become guessed macros, but it must not be a dead end for someone who has the pack in hand |
 | 2026-09-02 | Copying a food or Meal always creates a new independent draft and never shares a managed food photo | Reuse the original identity or photo | Edits to a copy must not rewrite the original or let deletion of one item silently remove another item’s image |
 | 2026-09-03 | The final mobile accessibility contract lives last in the stylesheet and wins the cascade | Rely on an earlier generic 44 px rule | Later feature rules had silently shrunk real controls to 29–42 px; one final contract plus 375/414 px browser geometry makes the user-facing rule observable |
+| 2026-09-04 | A product is one catalogue record with per-100g/ml nutrition; a pack size is a tap-to-fill logging shortcut (`packSizes`/`usablePackSizes()`), never a second record | Give each pack its own conversion/record (e.g. `coca-cola-zero-250` alongside `coca-cola-zero`) | KP caught this mid-session: two records for one formulation drift apart the moment one is corrected, and a stated-but-different pack size was wrongly blocking exact matches that had nothing to do with the pack. A named-pack-variant UI was also rejected: it needs a second conversion sharing a unit, which the diary's own integrity check (`local-nutrition-state.ts:258`) already rejects as corrupt on reload |
 
 ## §6 Current State
 
@@ -816,6 +825,20 @@ under KP's control via the filter, not the forced default experience. `npm test`
 `npm run lint` clean. **Not yet deployed** — commit only; the Mac Mini still serves the
 time-proportional layout until `npm run release` runs there again.
 
+### §6.1 Session state — 2026-09-04/05, cardIQ nutrition research + pack-size rework
+
+KP asked for real merchant-verified nutrition on cardIQ purchases, product by product. Result: catalogue 123→150 foods, exact cardIQ match rules 18→53, unresolved purchase rows (`data/UNMATCHED_CARDIQ_FOODS.md`, regenerated via `npm run docs:cardiq`) 262→231.
+
+**Design fix mid-session (see §5, 2026-09-04):** caught treating a pack size as a second catalogue record (`coca-cola-zero` + `coca-cola-zero-250`). Merged, and added `PackSize`/`usablePackSizes()` (`nutrition-data.ts`) plus `.pack-size-chips` in the quantity editor (`page.tsx` ~1637) — a chip fills a real volume/weight, nutrition math untouched. This retroactively unlocked ~15 already-researched-but-unmatched products (Lay's Magic Masala, Kurkure Masala Munch, Cadbury Nutties/Dairy Milk, ACT II, Slurrp Farm Banana Oat, Tang, Get-A-Way, Health Factory Pizza Base) with zero new research, since their titles were only missing a pack size, never the identity.
+
+**Also fixed:** `isFoodLike()`'s `nonFoodTerms` used exact-word matching, so `"garbage bag"` never caught a title printed `"...Garbage Bags..."` — Scotch Brite scrubbers, Ezee garbage bags, and Rantac antacid syrup were leaking into the food-research list on Instamart/BigBasket. Added the missing terms with a regression test proven to fail without the fix.
+
+**New verified products** (real back-of-pack panel photos, Instamart's own listing, not aggregators): NOICE Chocolate Chip/Fudge Whey Protein Bars (Fudge needed an `ENERGY_CHECK_EXEMPT` entry — its printed panel doesn't self-reconcile within the general 10% tolerance, likely FOS fibre credited below 2 kcal/g, same exemption class as cocoa), NOICE Greek Yogurt, NOICE High Protein Paneer, NOICE Whole Wheat Bread, Cosmix NNPP PRO Kerala Vanilla Bean, Peping Strawberry Cream Fizz, Milky Mist UHT Lactose Free Milk, Milky Mist Greek Yoghurt 700g (different barcode+panel than the 100g/225g — kept separate on purpose), So Good Oat Barista, Pepsi Zero Sugar (explicitly not merged with the separate "Imported" SKU), Parle-G Original Glucose Biscuits, RAW POP Citrus Burst/Ginger Ale. Plus 14 generic USDA reference ingredients (watermelon, mushroom, okra, blueberries, coconut ×2, orange, sweet corn, apple, chicken liver/thigh/breast/leg — boneless raw only, bone-in cuts deliberately skipped as unverifiable without a real panel).
+
+**UI side-quest:** `PurchaseRow` component + `.purchase-link-row` in `PurchasesView` — a paste-a-link field per unmatched purchase, persisted to `localStorage["nourish.purchase-links"]` (plain useState, not routed through `writeStoredNutritionState`, which is diary-only). Also fixed a genuine overflow bug KP flagged: `.food-photo-link` was the one input in `globals.css` missing `min-width: 0`/`width: 100%` that every sibling input class already had.
+
+**Verified:** `npm test` 165/165, `npm run lint` clean, both re-run after the session's final edit. Failure-injection confirmed for the pack-size duplicate-detection test (re-added the old `coca-cola-zero-250`, watched 2 tests go red, removed it) and the `isFoodLike` fix. **Not yet deployed** — commit only.
+
 ## §7 Known Issues and deferred scope
 
 | Item | State | Resolution point |
@@ -827,8 +850,11 @@ time-proportional layout until `npm run release` runs there again.
 | Delete/restore ordering trusts the wall clock | Open, accepted | `{ removed, at }` is last-writer-wins on `Date.now()`, so a device with a badly wrong clock wins permanently, and a future-dated `at` from another device is accepted on parse. Standard trade-off for this sync model; documented rather than solved. |
 | Exact calorie/macro target and personal dietary constraints | **Editable and persisted per person; constraints still open** | Calorie, protein, carbohydrate and fat targets are user-controlled and sync independently. Medical/allergy constraints remain separate reviewed scope. |
 | Nandini and Epigamia seed entries rely on current label mirrors | Needs exact-pack confirmation | Reconcile barcode/variant and pack photo during cardIQ import before promotion |
-| 175 food purchase rows are deliberately not auto-linked | Open, enumerated | Exact Brand + Item + Variant/form + pack evidence was accepted for 18 titles. The complete unresolved list is generated in `data/UNMATCHED_CARDIQ_FOODS.md`; label photos, barcodes, or exact retailer IDs are the safe next input. |
 | cardIQ purchase snapshot cannot refresh | **External blocker found 2026-09-27; prior snapshot remains usable** | Nourish serves the saved 2026-09-09 snapshot correctly, but cardIQ's configured Supabase hostname now returns authoritative `NXDOMAIN`, so `npm run import:cardiq` cannot fetch newer orders. This is a cardIQ/Supabase project issue, not a Nourish routing or credential-file issue; replace/restore that project before refreshing the snapshot. |
+| 231 food purchase rows are deliberately not auto-linked | Open, enumerated (was 262 before 2026-09-04/05, 175 before that) | Exact Brand + Item + Variant/form identity was accepted for 53 match rules covering 150 catalogue foods — pack size is no longer required in the title (§5, 2026-09-04). The complete unresolved list is generated in `data/UNMATCHED_CARDIQ_FOODS.md` (`npm run docs:cardiq`); mostly raw produce (never auto-linked by design, no brand to verify), bone-in chicken cuts (bone weight varies too much to guess), and single-purchase regional snacks/local bakeries with no printed panel found anywhere (checked, not assumed — e.g. Iyengar's Bakery Rusk, Brik Oven Sourdough). |
+| Pack size was modelled as a second catalogue record | **Fixed 2026-09-04** | `coca-cola-zero`/`coca-cola-zero-250` duplicated one formulation's panel across two records — caught mid-session. `packSizes`/`usablePackSizes()` + tap-to-fill pack chips (`.pack-size-chips`) replace it; a chip only ever sets a real logged amount, nutrition math is untouched. `tests/catalogue-integrity.test.ts` scans the whole catalogue for this duplication pattern so it can't silently return. |
+| `isFoodLike()`'s non-food filter missed plurals | **Fixed 2026-09-05** | `"garbage bag"` (singular, whole-word match) never caught a title printed `"...Garbage Bags..."`, so Scotch Brite scrubbers and Ezee garbage bags were reaching the food-research list on Instamart/BigBasket. Added the missing terms with a regression test. |
+| cardIQ importer 404'd on the live service | **Fixed 2026-09-03; on the Mini by 2026-09-27** (the auto-refreshing snapshot is released, per the Status line; refreshes are now blocked by the Supabase row above) | The importer itself worked; nobody had ever run it on the Mac Mini, and its gitignored output was therefore never in any release. `npm run release` now refreshes the snapshot itself before building; a failure warns instead of blocking the release. Confirmed the Mac Mini has cardIQ credentials, so a real `npm run release` there closes this — that release action was deliberately not taken without KP's go-ahead. |
 | Weight card showed a last-vs-previous delta and its full trend/entry list inline | **Fixed 2026-09-03** | The delta is removed. The chart and full history now open from "View trend chart" into a dialog, so the home-page card stays a fixed size regardless of entry count. Every point is labelled with its exact kg. |
 | Weight chart forced a scroll even for a handful of sparse entries | **Fixed 2026-09-03, same-day addendum, not yet deployed** | 5 real entries spread across 23 days forced a 966px scrolling chart, because width was proportional to elapsed time rather than point count — "a sticky, fixed scrollable piece of crap" per KP. Points are now spaced evenly by index instead, and a 1W/1M/6M/1Y/All range filter (`.segmented`, same control Trends uses) scopes the chart. Zero pixel overlaps at every range, stress-tested with 365 daily entries. |
 | "Energy rhythm" duplicated the diary timeline with overlapping day-letter labels | **Removed 2026-09-03** | Its absolutely-positioned labels had no reserved space and bled into whatever sat beneath — the concrete example KP flagged. Removed outright. A full-app rendered-bounding-box audit followed and found no other overlap, except one unrelated pre-existing bug below. |
@@ -990,7 +1016,7 @@ profile state fingerprint matched exactly before and after release.
 
 Worth doing next, in order:
 
-1. **Resolve purchases only from exact evidence.** Work down `data/UNMATCHED_CARDIQ_FOODS.md` with physical pack photos, barcodes, or exact retailer pages. Never restore category/reference auto-matching just to shrink the queue.
+1. **Resolve purchases only from exact evidence.** In progress: 2026-09-04/05 session took the catalogue 123→150 foods and exact match rules 18→53, plus fixed pack size being modelled as a second record — see §6.1 "cardIQ nutrition research + pack-size rework" for the full detail and §5 for the design decision. 231 rows remain in `data/UNMATCHED_CARDIQ_FOODS.md` (`npm run docs:cardiq` regenerates it), mostly raw produce, bone-in chicken cuts, and regional snacks with no printed panel found anywhere. Continue with physical pack photos, barcodes, or exact retailer pages. Never restore category/reference auto-matching just to shrink the queue. **Not yet deployed to the Mac Mini** — commit only, `npm run release` has not run there for this change.
 2. **Split the large UI ownership boundaries.** Extract Plan, Track, logger, and their styles before another broad UI feature; preserve behaviour with the current 217-check suite and mobile geometry checks.
 3. **Complete off-machine backup hardening.** SQLite persistence and 50-version local history exist; add encrypted off-machine snapshots and perform a real restore drill.
 4. **Enter each person's preferred targets.** The controls and storage are ready; a profile

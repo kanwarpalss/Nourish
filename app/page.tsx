@@ -1,7 +1,7 @@
 "use client";
 
 import { Component, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { isCardIqFoodImport, refineCardIqImport, type CardIqFoodImport } from "./cardiq-food";
+import { isCardIqFoodImport, refineCardIqImport, type CardIqFoodImport, type CardIqFoodItem } from "./cardiq-food";
 import { FoodIcon, foodIconKey } from "./food-icon";
 import { freshTrayId, freshUnique } from "./ids";
 import { addToTray, areFoodConversionsValid, cloneNutritionItem, cloneUserMeal, createCustomFood, createUserMeal, forkFoodForEdit, getSingleItemKind, isOwnedFood, isUserMealNameValid, MAX_CONVERSION_LABEL_LENGTH, MAX_FOOD_CONVERSIONS, MAX_MEAL_COMPONENTS, MAX_MEAL_NAME_LENGTH, mergeFoodCatalog, singleItemKindLabel, upsertUserMeal, userMealToNutritionItem, userMealTotals, type SingleItemKind, type TrayItem, type UserMeal } from "./logging-session";
@@ -11,7 +11,7 @@ import { deleteFoodPhoto, deleteLogPhoto, foodImageUrlForDisplay, foodPhotoKeyFr
 import { canRestoreRecord, clearAllUserData, emptyNutritionState, exportNutritionState, nutritionStorageKeys, withLogIds, isSafeImageUrl, logsForDay, MAX_STORED_DAYS, MAX_TARGET_VALUE, mergeNutritionBackup, nextTargetEditTime, parseExportedNutritionState, parseSavedNutritionState, readStoredNutritionRaw, removeRecord, restoreRecord, upsertWeightEntry, withDayLogs, wouldDropOldestDay, writeStoredNutritionState, type RemovableKind, type RemovedRecord, type SavedLogEntry, type SavedNutritionState, type SavedTargets, type WeightEntry } from "./local-nutrition-state";
 import { DEFAULT_TARGETS, loggableMeals, resolveLoggedFood, summariseHistory, summariseTrend, type DaySummary } from "./day-history";
 import { estimateSatiety, getBangaloreClock, getBasisAmountForLogging, getEnergyRunway, getLoggingUnitLabel, getLoggingUnits, getQuantityLimit, hasNutritionTarget, isQuantityValid, matchesNutritionTarget, matchesRecipe, satietyLabel, scaleNutrition, scaleNutritionForUnit, sumLoggedNutrition, sumNutritionDetails, type DashboardClock, type NutritionTarget } from "./prototype-logic";
-import { meals, nutritionItems, SOURCE_LINKS, type Meal, type NutritionItem, type NutritionUnit } from "./nutrition-data";
+import { meals, nutritionItems, SOURCE_LINKS, usablePackSizes, type Meal, type NutritionItem, type NutritionUnit } from "./nutrition-data";
 import { BASE_PATH } from "../shared/base-path.mjs";
 
 type Area = "plan" | "track";
@@ -25,6 +25,9 @@ type TargetValues = Omit<SavedTargets, "updatedAt">;
 
 /** Which person's diary this device had open. Not the diary itself — just the pointer. */
 const PROFILE_STORAGE_KEY = "nourish.profile";
+/** Candidate product links KP pastes against a cardIQ purchase Claude couldn't verify.
+ * A personal note, not nutrition data — never routed through writeStoredNutritionState. */
+const PURCHASE_LINKS_STORAGE_KEY = "nourish.purchase-links";
 
 /** A person's name becomes a short, url-safe id. Non-Latin names still get a usable one. */
 function toProfileId(name: string) {
@@ -683,7 +686,7 @@ function TrendsView({ history, targets }: { history: DaySummary[]; targets: type
   );
 }
 
-function PurchasesView({ onAdd, onCreateFromPurchase, cardIqImport }: { onAdd: (food: Food) => void; onCreateFromPurchase: (name: string) => void; cardIqImport: CardIqFoodImport | null }) {
+function PurchasesView({ onAdd, onCreateFromPurchase, cardIqImport, purchaseLinks, onSaveLink }: { onAdd: (food: Food) => void; onCreateFromPurchase: (name: string) => void; cardIqImport: CardIqFoodImport | null; purchaseLinks: Record<string, string>; onSaveLink: (key: string, url: string) => void }) {
   const [filter, setFilter] = useState<"All" | "Needs review">("All");
   const purchaseItems = (cardIqImport?.items ?? []).map((item) => {
     const food = item.matchedFoodId ? foods.find((candidate) => candidate.id === item.matchedFoodId) ?? null : null;
@@ -711,10 +714,66 @@ function PurchasesView({ onAdd, onCreateFromPurchase, cardIqImport }: { onAdd: (
         <div className="section-title-row"><div><span className="eyebrow">Personal catalogue</span><h2>Recently purchased foods</h2></div><div className="table-actions"><button className={`chip ${filter === "All" ? "active" : ""}`} onClick={() => setFilter("All")}>All</button><button className={`chip ${filter === "Needs review" ? "active" : ""}`} onClick={() => setFilter("Needs review")}>Needs review</button></div></div>
         <div className="purchase-table">
           <div className="purchase-row header"><span>Item</span><span>Store</span><span>Nutrition</span><span>Status</span><span /></div>
-          {shown.map((item) => <div className="purchase-row" key={`${item.store}-${item.name}`}><span className="purchase-name"><b>{item.name}</b><small>{item.orderCount} order{item.orderCount === 1 ? "" : "s"} · last {item.lastOrdered}</small></span><span><em>{item.store}</em></span><span className="purchase-nutrition">{item.cal}{item.food ? <small>{item.food.source.trust}</small> : null}</span><span><i className={item.match === "Matched" ? "matched" : "review"}>{item.food ? item.matchKind ?? item.match : "Needs label"}</i></span><span>{item.food ? <button aria-label={`Quick add ${item.name}`} onClick={() => onAdd(item.food)}>＋</button> : <button className="text-button" aria-label={`Add exact label details for ${item.name}`} onClick={() => onCreateFromPurchase(item.name)}>Add details</button>}</span></div>)}
+          {shown.map((item) => {
+            const key = `${item.store}-${item.name}`;
+            return <PurchaseRow key={key} item={item} linkKey={key} savedLink={purchaseLinks[key] ?? ""} onAdd={onAdd} onCreateFromPurchase={onCreateFromPurchase} onSaveLink={onSaveLink} />;
+          })}
           {shown.length === 0 ? <div className="empty-state"><strong>{cardIqImport ? "Nothing in this view." : "Your cardIQ food snapshot is not here yet."}</strong><span>{cardIqImport ? "Try the other filter." : "The importer keeps your personal purchase history on this Mac only."}</span></div> : null}
         </div>
       </section>
+    </>
+  );
+}
+
+type PurchaseListItem = CardIqFoodItem & { food: Food | null; match: "Matched" | "Review"; cal: string };
+
+/**
+ * A row's link editor is a full-width sibling below the grid row, not a squeezed cell —
+ * `.purchase-table` is a single-column grid, so a sibling block naturally spans the same
+ * width the row does, sidestepping the narrow-action-column overflow bug fixed in
+ * `.food-photo-link`.
+ */
+function PurchaseRow({ item, linkKey, savedLink, onAdd, onCreateFromPurchase, onSaveLink }: { item: PurchaseListItem; linkKey: string; savedLink: string; onAdd: (food: Food) => void; onCreateFromPurchase: (name: string) => void; onSaveLink: (key: string, url: string) => void }) {
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [draftLink, setDraftLink] = useState(savedLink);
+  const linkInputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    // The row is a full-width sibling starting at the table's left edge, so on a
+    // horizontally scrolled table (mobile) it opens off-screen. Focusing it is what
+    // makes the browser scroll it into view, not a decorative nicety.
+    if (linkOpen) linkInputRef.current?.focus();
+  }, [linkOpen]);
+  const handleSave = () => {
+    onSaveLink(linkKey, draftLink);
+    setLinkOpen(false);
+  };
+  return (
+    <>
+      <div className="purchase-row">
+        <span className="purchase-name"><b>{item.name}</b><small>{item.orderCount} order{item.orderCount === 1 ? "" : "s"} · last {item.lastOrdered}</small></span>
+        <span><em>{item.store}</em></span>
+        <span className="purchase-nutrition">{item.cal}{item.food ? <small>{item.food.source.trust}</small> : null}</span>
+        <span><i className={item.match === "Matched" ? "matched" : "review"}>{item.food ? item.matchKind ?? item.match : "Needs label"}</i></span>
+        <span className="purchase-actions">
+          {item.food
+            ? <button aria-label={`Quick add ${item.name}`} onClick={() => onAdd(item.food)}>＋</button>
+            : <>
+                <button className="text-button" aria-label={`Add exact label details for ${item.name}`} onClick={() => onCreateFromPurchase(item.name)}>Add details</button>
+                <button className="text-button subtle" aria-label={savedLink ? `Edit saved link for ${item.name}` : `Paste a reference link for ${item.name}`} onClick={() => setLinkOpen((open) => !open)}>{savedLink ? "🔗 link saved" : linkOpen ? "Hide link field" : "🔗 paste a link"}</button>
+              </>}
+        </span>
+      </div>
+      {linkOpen ? (
+        <div className="purchase-link-row">
+          <input ref={linkInputRef} className="purchase-link-input" value={draftLink} onChange={(event) => setDraftLink(event.target.value)} placeholder="https:// link to the exact product, for later review" inputMode="url" aria-label={`Reference link for ${item.name}`} />
+          <button className="text-button" onClick={handleSave}>Save</button>
+        </div>
+      ) : savedLink ? (
+        <div className="purchase-link-row saved">
+          <a href={savedLink} target="_blank" rel="noreferrer noopener">{savedLink}</a>
+          <button className="text-button subtle" aria-label={`Remove saved link for ${item.name}`} onClick={() => onSaveLink(linkKey, "")}>Remove</button>
+        </div>
+      ) : null}
     </>
   );
 }
@@ -1577,6 +1636,14 @@ function FoodDialog({ initialFood, initialMeal, editing, editingLogId, catalog, 
             {detailsOpen ? <FoodDetailsEditor profileId={profileId} draft={draft} setDraft={setDraft} draftIsNew={draftIsNew} saveToLibrary={saveToLibrary} setSaveToLibrary={setSaveToLibrary} onCancel={() => { setDetailsOpen(false); setDraftIsNew(false); }} onSave={saveDetails} submitLabel={draftIsNew ? buildingMeal ? "Create & add to Meal" : "Create & log it" : "Save changes"} /> : selected && scaled ? <>
             <span className="eyebrow bright">Single Item</span><h3>{foodLabel(selected)}</h3><p>Choose weight, volume, or a natural unit. Nutrition stays on the same evidence-backed basis.</p>
             <label className="logging-unit-field"><span>Log by</span><select aria-label={`${selected.name} logging unit`} value={loggingUnit} onChange={(event) => { const unit = event.target.value as NutritionUnit; setLoggingUnit(unit); setQuantity(unit === (selected.basis?.unit ?? selected.unit) ? (selected.basis?.amount ?? selected.amount) : 1); }}>{getLoggingUnits(selected).map((unit) => <option value={unit} key={unit}>{unit === (selected.basis?.unit ?? selected.unit) ? unit : `${unit} · ${getLoggingUnitLabel(selected, unit)}`}</option>)}</select></label>
+            {usablePackSizes(selected).length ? <div className="pack-size-chips" aria-label={`${selected.name} pack sizes`}>{usablePackSizes(selected).map((pack) => {
+              // A chip fills a real volume or weight, so the diary records "750 ml", not an
+              // opaque "1 bottle". That is what lets one product carry any number of packs
+              // without a second nutrition record for each.
+              const packBasisUnit = selected.basis?.unit ?? selected.unit;
+              const active = loggingUnit === packBasisUnit && quantity === pack.amount;
+              return <button type="button" key={`${pack.label}-${pack.amount}`} className={active ? "active" : ""} aria-pressed={active} onClick={() => { setLoggingUnit(packBasisUnit); setQuantity(pack.amount); }}>{pack.label}</button>;
+            })}</div> : null}
             <div className="quantity-control"><button onClick={() => setQuantity((value) => Math.max(step, Number((value - step).toFixed(2))))} aria-label={`Decrease ${selected.name} quantity`}>−</button><label><input type="number" min={step} max={maxQuantity} step={step} value={quantity} onChange={(event) => setQuantity(Number(event.target.value))} aria-label={`${selected.name} quantity`} /><span>{loggingUnit}</span></label><button onClick={() => setQuantity((value) => Math.min(maxQuantity, Number((value + step).toFixed(2))))} aria-label={`Increase ${selected.name} quantity`}>＋</button></div>
             <small className={`quantity-basis ${quantityValid ? "" : "error"}`}>{quantityValid ? `You are adding ${quantity} ${loggingUnit}${loggingUnit === basisUnit ? "" : ` = ${requestedBasisAmount} ${basisUnit}`} · nutrition basis ${labelBasis} ${basisUnit}` : `Enter more than 0 and no more than ${maxQuantity} ${loggingUnit}`}</small>
             <div className="live-nutrition"><strong><b>{Math.round(scaled.calories)}</b><small>kcal</small></strong><span><b>{scaled.protein.toFixed(1)}g</b><small>protein</small></span><span><b>{scaled.carbs.toFixed(1)}g</b><small>carbs</small></span><span><b>{scaled.fat.toFixed(1)}g</b><small>fat</small></span><span><b>{scaled.fiberDeclared === false ? "—" : `${scaled.fiber.toFixed(1)}g`}</b><small>{scaled.fiberDeclared === false ? "fibre not declared" : "fibre"}</small></span></div>
@@ -1846,6 +1913,7 @@ function NourishApp() {
    */
   const [loadedProfile, setLoadedProfile] = useState<string | null>(null);
   const [cardIqImport, setCardIqImport] = useState<CardIqFoodImport | null>(null);
+  const [purchaseLinks, setPurchaseLinks] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState<SavedNutritionState>(emptyNutritionState);
   const [saveFailed, setSaveFailed] = useState(false);
   /** Which person's diary is open. Persisted so a phone reopens where it left off. */
@@ -1906,6 +1974,21 @@ function NourishApp() {
         if (remembered) setProfileId(remembered);
       } catch {
         // A browser that refuses storage still gets the default profile.
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const raw = window.localStorage.getItem(PURCHASE_LINKS_STORAGE_KEY);
+        const parsed: unknown = raw ? JSON.parse(raw) : null;
+        if (parsed && typeof parsed === "object") {
+          const entries = Object.entries(parsed as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string");
+          setPurchaseLinks(Object.fromEntries(entries));
+        }
+      } catch {
+        // A browser that refuses storage, or a corrupted value, just starts with no saved links.
       }
     }, 0);
     return () => window.clearTimeout(timer);
@@ -2270,6 +2353,21 @@ function NourishApp() {
    * keys and their own row in the database, so this swaps the whole diary rather
    * than filtering one — nothing of theirs can leak into a total of KP's.
    */
+  /** Empty string clears a link rather than storing a blank note. */
+  const savePurchaseLink = (key: string, url: string) => {
+    setPurchaseLinks((current) => {
+      const next = { ...current };
+      const trimmed = url.trim();
+      if (trimmed) next[key] = trimmed;
+      else delete next[key];
+      try {
+        window.localStorage.setItem(PURCHASE_LINKS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // A pasted reference link is a convenience note; losing it is not worth blocking on.
+      }
+      return next;
+    });
+  };
   const switchProfile = (id: string) => {
     if (id === profileId) return;
     if (pushTimer.current !== null) {
@@ -2351,7 +2449,7 @@ function NourishApp() {
       if (trackView === "today") return <TodayView clock={clock} profileName={profileName} calories={calories} macros={macros} entries={entries} quickFoods={quickFoods} weights={saved.weights} hasCardIqImport={cardIqImport !== null} targets={targets} targetsAreDefaults={targetsAreDefaults} profileId={profileId} photoIndex={photoIndex} onLog={() => openFoodLogger()} onAdd={(food) => openFoodLogger(food)} onEdit={(index) => openFoodLogger(entries[index]?.food ?? null, index, entries[index]?.meal ?? null)} onDelete={deleteLoggedFood} onSaveWeight={saveWeight} onDeleteWeight={(date) => deleteRecord("weight", date, `The ${date} weigh-in`)} onOpenMeals={() => { setArea("plan"); setPlanView("meals"); window.scrollTo({ top: 0, behavior: "smooth" }); }} onSaveTargets={saveTargets} />;
       if (trackView === "history") return <HistoryView history={history} clock={clock} targets={targets} entriesFor={(dayKey) => restoreDayEntries(saved, dayKey, foodCatalog)} profileId={profileId} photoIndex={photoIndex} onDeleteEntry={deleteLoggedEntry} onDeleteDay={(dayKey) => deleteRecord("day", dayKey, `${dayKey}`)} />;
       if (trackView === "trends") return <TrendsView history={history} targets={targets} />;
-      return <PurchasesView cardIqImport={cardIqImport} onAdd={(food) => openFoodLogger(food)} onCreateFromPurchase={(name) => setPlanFoodEditor({ initial: null, initialName: name })} />;
+      return <PurchasesView cardIqImport={cardIqImport} purchaseLinks={purchaseLinks} onSaveLink={savePurchaseLink} onAdd={(food) => openFoodLogger(food)} onCreateFromPurchase={(name) => setPlanFoodEditor({ initial: null, initialName: name })} />;
     }
     if (planView === "items") return <ItemsView planned={planned} catalog={foodCatalog} onPlan={addItemToPlan} onRemove={removeFromPlan} onCreate={() => setPlanFoodEditor({ initial: null })} onEdit={(food) => setPlanFoodEditor({ initial: food })} onCopy={(food) => setPlanFoodEditor({ initial: food, copying: true })} onDelete={(food) => deleteRecord("customFood", food.id, foodLabel(food))} />;
     return <MealsView onRecipe={setRecipe} planned={planned} catalog={foodCatalog} userMeals={saved.userMeals} onPlan={addMealToPlan} onPlanFood={addItemToPlan} onRemove={removeFromPlan} onCreateMeal={() => setPlanMealBuilder({ initial: null })} onEditMeal={(meal) => setPlanMealBuilder({ initial: meal })} onCopyMeal={(meal) => setPlanMealBuilder({ initial: meal, copying: true })} onDeleteMeal={(meal) => deleteRecord("userMeal", meal.id, meal.name)} />;
