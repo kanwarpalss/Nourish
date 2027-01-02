@@ -6,7 +6,7 @@
 ## Stack
 
 Next.js 16 + React 19 served through vinext/Vite 8, Tailwind 4, TypeScript.
-Drizzle + Cloudflare Worker scaffolding present but unused. Node >= 22.13.
+`worker/` is the build's entry file; the diary is plain SQLite in `server/`. Node >= 22.13.
 Local-only, single user, no cloud backend.
 
 ## Invariants (break these → break the project)
