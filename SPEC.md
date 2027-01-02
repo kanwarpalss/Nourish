@@ -316,161 +316,7 @@ Diary days, targets, custom foods, reusable Meals, weights, Plan selections, imm
 
 The 2026-08-21 full-repository lead review passed the production build, lint, dependency audit, and all 115 automated checks, including failure injection. New boundary tests prove that photo edits cannot cross object boundaries and that a full backup import cannot evict current data. The same new tests were run against the previous code and failed there. No deployment, service restart, commit, staging, or push was performed in this audit.
 
-### §6.1 Historical session state — 2026-08-30
-
-**Shipped, live, and verified**
-
-`bb9f726` fixed the bug that made Log Food dead on every real device. `crypto.randomUUID()`
-exists only in a browser **secure context** — HTTPS, or the special-cased `localhost`.
-Nourish is served over plain HTTP on a private Tailscale IP by design, so every real
-device (phone, laptop via the `nourish` alias, the Mac Mini itself) loaded an *insecure*
-context where `randomUUID` is silently `undefined`. Opening Log Food called it during
-render with no error boundary above it, so React unmounted the whole tree to a blank page.
-It survived weeks of testing because everything was only ever tested on `localhost`, the
-one origin exempt from that rule. Pulled, released and confirmed working on the Mac Mini,
-then confirmed by KP on both his iPhone and his laptop.
-
-This also corrected a wrong diagnosis from earlier the same day: the preceding commit
-(`fd65693`, tap-target CSS and iOS input zoom) was a real, separate fix, but it was **not**
-what made the buttons dead, and was wrongly declared as such after being tested only on
-localhost.
-
-**Work in progress, committed but NOT yet pushed or deployed**
-
-All of the below is one commit on top of `bb9f726`. The full suite (196 checks) and lint
-are green, but see the explicit unverified list at the end — do not describe this as done.
-
-1. *The bug class is now structurally shut.* `app/ids.ts` is the single home for id
-   generation, built on `crypto.getRandomValues` (no secure-context restriction).
-   `tests/insecure-context.test.ts` proves the helpers work with `randomUUID` removed and
-   with `crypto` absent entirely, and scans all client source for **any** secure-context-only
-   API (`crypto.subtle`, `navigator.clipboard`, `mediaDevices`, `geolocation`, …). Failure
-   injection confirmed: 3 of its 5 tests fail against the old code.
-2. *An error boundary.* `AppErrorBoundary` in `app/page.tsx` wraps the app. Its absence is
-   what turned a small bug into a total blank-screen outage. It states plainly that logged
-   food is safe and offers a reload.
-3. *Photo confirmation.* `PhotoAttachControl` now shows "✓ Photo saved to the Mac Mini ·
-   removed automatically after 30 days" on success, and on failure clears the preview and
-   names the reason. Previously the local preview appeared instantly whether or not the
-   upload landed, so the screen looked identical either way.
-4. *Photos for a food KP adds himself.* Pasting an `https://` URL used to be the only
-   option, which is unusable on the phone where items actually get added. New
-   `FoodPhotoField` offers the camera first, link second.
-   - Stored server-side in a **separate `food_photos` table** with its own
-     `/api/nourish/diary/:profile/food/:foodId/photo` routes. Deliberately not `log_photos`:
-     a meal photo is evidence that ages out after 30 days, a food's picture is catalogue
-     data that must last as long as the food. Sharing one table would let the sweep silently
-     strip pictures off items added months ago — regression-tested, failure-injection proven.
-   - `isSafeImageUrl` now also accepts same-origin `/api/nourish/…` paths, since these
-     photos have no scheme or host. Traversal and `//host` forms still rejected.
-
-**Resumption note — 2026-08-30 (working tree only; not committed, pushed, or deployed)**
-
-The requested product/PM/UX audit was completed against a disposable SQLite database at
-`http://100.89.12.6:4317`, including a phone-sized 390 px viewport and an insecure HTTP
-context. Track → Log Food opened, a new custom item was logged, survived reload, and its
-food photo persisted into the editor. Plan → Items and Meals, History, Trends, Purchases,
-Settings, mobile navigation, and the honest empty states were each walked. No horizontal
-overflow occurred at 390 px.
-
-That audit produced four working-tree corrections:
-
-1. Quick Add uses stable food ids rather than duplicate display names as React keys.
-2. Food-photo URLs now retain their storage key through cache-busting, reject malformed or
-   non-food routes without crashing, and are the only relative API image path accepted.
-3. Food-photo replacement/removal is staged with the food edit: Cancel and backdrop-close
-   remove only a temporary upload, while Save retires the old image after changing the food.
-4. Settings no longer contradict a confirmed Mac Mini sync by calling every browser a
-   separate unsynchronised diary.
-
-The complete suite now has **198 checks** (49 HTTP/render/layout + 149 TypeScript), all
-passed this turn; lint also passed. The temporary server used only the disposable database;
-no user diary, live service, commit, push, or deployment was touched.
-
-**Explicitly NOT verified — pick up here**
-
-- `FoodPhotoField` was exercised through successful upload, persistence, and reload before
-  its Cancel-safe staging refinement. The refined cancel/backdrop cleanup is regression-
-  covered and built, but still needs one final browser interaction test.
-- `AppErrorBoundary` has not been triggered in a browser.
-- Backup restore requires a specific file-upload approval; full reset and delete controls
-  require action-time deletion approval. They were intentionally not activated against any
-  diary. Profile creation/switching and a completed Meal creation also remain to be walked
-  manually, although their underlying flows are covered by the full suite.
-
-**Findings raised but not yet acted on**
-
-- *Catalogue thumbnails fetch from `bbassets.com` at render time* — 51 requests on opening
-  the logger. This contradicts the project's own local-first rule ("no network at render
-  time"). They are `loading="lazy"` and only fall back to the drawn icon on `error`, so a
-  request that *hangs* (offline, or the Mini without internet) leaves blank white boxes
-  indefinitely rather than falling back. Worth either caching images locally or showing the
-  icon until the photo actually decodes.
-- *Sharing with KP's wife and trainer was not assessed.* Profiles separate diaries but do
-  not lock them; anyone on the tailnet can open any profile. That is recorded below as a
-  deliberate open item, but it has not been re-examined against an actual multi-person use
-  case, which is now the stated goal.
-
-**Historical continuation handoff — 2026-08-30 (superseded below)**
-
-KP asked for the “ultimate” flexible experience: people must be able to add, modify,
-copy, remove and undo foods, meals and photos without data loss or forced paths. The PM/UX
-audit found that the earlier UI was broadly capable, but several destructive and creation
-boundaries were not yet safe enough to call complete.
-
-**Confirmed audit findings**
-
-1. Deleting a personal food removed all matching Plan lines, but Undo restored only the
-   food — silently losing the Plan choices.
-2. Sync represented deletion as an unordered tombstone. A later Undo on device A could be
-   overruled by the older tombstone still present on device B.
-3. At the 500-food or 200-saved-Meal cap, delete → create another item → Undo could append
-   then slice the collection, silently evicting an unrelated older item.
-4. An unresolved cardIQ purchase said “Needs label” but was disabled, with no direct,
-   pre-filled route to create the exact product from the purchased name. It must never guess
-   nutrition, but it must give the user a way forward.
-5. Plan’s custom-food creation discarded an alternate logging-unit conversion even though
-   Track preserved it.
-6. Copy controls for foods and saved Meals, a personal-items filter, and adding a component
-   to a one-off Meal edit are still to be built. A copied managed food photo must not be
-   shared with the original; copy with no managed photo unless a genuine independent copy is
-   implemented.
-7. Food-photo upload has further lifecycle boundaries to cover: cancel while an upload is
-   still in flight, replace then cancel, and eventual safe cleanup after an un-Undone delete.
-
-**Partial implementation currently in the working tree — NOT tested, committed, pushed,
-or deployed**
-
-- `app/local-nutrition-state.ts` now has an in-progress `removalDecisions` model recording
-  the latest `{ removed, at }` decision per record. It is intended to let a later Undo win
-  over an earlier synced deletion while retaining legacy `removed` arrays for migration.
-  `removeRecord()` now captures each removed custom-food Plan entry and its index;
-  `restoreRecord()` restores them and refuses a capacity restore rather than slicing an
-  unrelated item. `canRestoreRecord()` was added for the UI to explain a full-list Undo.
-- `app/logging-session.ts` now permits `CustomFoodDraft.conversions` and
-  `createCustomFood()` deep-copies that conversion, so Plan and Track can preserve the same
-  alternate-unit setup.
-- `tests/removal.test.ts` has new regression cases for Plan restoration, delete/Undo sync
-  ordering, and capacity-safe Undo. These were written but have **not** completed a test run.
-- The full `npm test` command was started after these edits but deliberately interrupted by
-  KP after about six seconds. There is no current green-build evidence for this partial work.
-
-**Next agent: required order**
-
-1. Run the build/type suite immediately and repair the in-progress deletion-decision model
-   before treating it as safe. Preserve compatibility with older saved bytes and the rule
-   that backup restore is additive while sync carries deliberate deletes/restores.
-2. Wire `canRestoreRecord()` into the Undo toast: when storage is full, keep Undo available
-   and say that nothing was restored until the user makes room; never evict a record.
-3. Add the unresolved-Purchase “Add details” path, pre-filled only with the bought name and
-   no invented nutrition; save it into personal Items and make it immediately loggable.
-4. Add independent Copy flows for foods and saved Meals, a Mine/Yours filter, and
-   add-component controls for one-off Meal edits. New identities and deep snapshots are
-   mandatory; copied managed photos must be omitted rather than shared.
-5. Extend regression coverage for conversions, duplicate identity/snapshots, uploaded-photo
-   ownership and cancellation, then run `npm test`, `npm run lint`, and a disposable
-   insecure-Tailscale browser walk. Do not touch the live service or diary.
-6. Update this `SPEC.md` again as the final file action only after that work is complete.
+> The session notes of 2026-08-30 moved word for word on 2027-01-02: AI HQ `summaries/Nourish/spec-history-2026.md`.
 
 ### §6.1 Current session state — 2026-09-03 (READ THIS FIRST if you are picking up)
 
@@ -838,7 +684,8 @@ time-proportional layout until `npm run release` runs there again.
 | Full Control UX/data-safety pass | **Released 2026-09-03** | Checkpoints A–F record the audit, repairs, adversarial tests and browser passes. Runtime commit `eb98c55` has 217 passing checks and is the Mac Mini release. |
 | Catalogue thumbnails are fetched from `bbassets.com` while rendering | **Resolved and browser-checked 2026-09-02** | Catalogue cards auto-load only bundled or Nourish-managed photos and otherwise use the drawn icon. Opening the logger on insecure HTTP produced zero third-party image requests. |
 | Any render error blanks the entire app | **Fixed 2026-08-30, unverified in browser** | `AppErrorBoundary` now catches it and offers a reload. Its absence is what turned the `randomUUID` bug into a total outage. Needs a live trigger to confirm. |
-| Main UI module and stylesheet are oversized | Architectural debt, worsening | `app/page.tsx` is 2,275 lines and `app/globals.css` is 1,144. Split by Plan/Track/product-area ownership before the next broad UI feature so one change does not require editing the whole screen. |
+| Main UI module and stylesheet are oversized | **Screen file split 2027-01-02; stylesheet still one file** | `app/page.tsx` (163 KB) is now the shell, settings and saving (47 KB); the rest lives in `track-views`, `plan-views`, `food-logger`, `food-editors` and `food-view`, each importing only from those below it. Next structure step: split `app/globals.css` the same way, then move the load/save/sync effects out of `NourishApp`. |
+| Starter-template leftovers still in git | Open, 2027-01-02 | Nothing uses `db/`, `examples/`, `drizzle/`, `drizzle.config.ts`, the `drizzle-*` packages, or `public/file.svg`, `globe.svg`, `window.svg`. Removing them is on KP's yes-list. |
 | Legacy meal and schema compatibility paths have no deletion date | Architectural debt | Measure whether old schema-1/single-meal data still exists, document a sunset condition, then remove the compatibility branch only after a migration/backup checkpoint. |
 | Local canonical database | **Done 2026-08-23** | SQLite via `node:sqlite`, per-profile documents, 50-version server-side history, optimistic concurrency. Encrypted off-machine backup and a restore drill are still outstanding. |
 | ~~Nourish's release/serve path is broken by a `cloudflare:workers` import~~ | **Not a real bug — corrected 2026-08-24** | Wrongly logged 2026-08-23: assumed (from `db/index.ts` containing `import { env } from "cloudflare:workers"`, and pattern-matching Watch Book's real bug in the same starter template) that `npm run serve` would crash, without testing it, and used a `pm2 run dev` workaround. `db/index.ts` is unused starter scaffolding. The launchd release path has since run repeatedly; the current production address is `http://100.81.29.11:3902` and the historical 4317 port is retired. |
@@ -953,6 +800,12 @@ the next broad UI feature. The diary API has no authentication by design.
 ("Two Homes for Your Apps"), also exported as a 7-page PDF for KP.
 
 ### Current handoff
+
+**2027-01-02 weekly tidy.** The front door compresses code files: a first visit sends 159 KB instead of 561 KB. The screen file
+was split by moving whole functions, text unchanged; old and new builds were walked side by side on invented data and 14 screens
+drew exactly the same. The suite has **229 passing checks**. `tests/rendered-html.test.mjs` reads the screen files together, so a
+new view file must be added to its `readScreens()` list.
+
 
 Runtime commit `086f369` is on GitHub and the Mac Mini. The 2026-09-27 release repaired
 the `/nourish` base-path boundary end to end: the page, all six emitted build assets,

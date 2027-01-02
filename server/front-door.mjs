@@ -12,9 +12,33 @@
  */
 
 import { createServer, request as httpRequest } from "node:http";
+import { pipeline } from "node:stream";
+import { createGzip } from "node:zlib";
 import { openDiaryStore } from "./diary-store.mjs";
 import { createDiaryHandler, ensureFirstProfile, schedulePhotoSweep } from "./diary-service.mjs";
 import { API_PREFIX, BASE_PATH, DIARY_API_BASE } from "../shared/base-path.mjs";
+
+const TEXT_FILE = /^(?:text\/(?:css|javascript)|application\/(?:javascript|json)|image\/svg\+xml)\b/i;
+
+/**
+ * vinext compresses its page but sends the code files the page needs as they are:
+ * 560 KB on a first visit, about a third of that compressed. Pages stay vinext's
+ * business, because they arrive in a stream that must not be held back.
+ */
+function shouldCompress(request, response) {
+  const takes = String(request.headers["accept-encoding"] ?? "").split(",").map((part) => part.trim());
+  return request.method === "GET" && response.statusCode === 200 && takes.includes("gzip")
+    && !response.headers["content-encoding"] && TEXT_FILE.test(response.headers["content-type"] ?? "");
+}
+
+function compressedHeaders(original) {
+  const headers = { ...original, "content-encoding": "gzip" };
+  delete headers["content-length"];
+  delete headers["accept-ranges"];
+  if (headers.etag && !headers.etag.startsWith("W/")) headers.etag = `W/${headers.etag}`;
+  if (!/accept-encoding/i.test(headers.vary ?? "")) headers.vary = headers.vary ? `${headers.vary}, Accept-Encoding` : "Accept-Encoding";
+  return headers;
+}
 
 export async function startFrontDoor({ port = 3902, host = "0.0.0.0", appOrigin, databasePath } = {}) {
   const store = openDiaryStore(databasePath);
@@ -76,6 +100,11 @@ export async function startFrontDoor({ port = 3902, host = "0.0.0.0", appOrigin,
         headers: clientRequest.headers,
       },
       (upstreamResponse) => {
+        if (shouldCompress(clientRequest, upstreamResponse)) {
+          clientResponse.writeHead(200, compressedHeaders(upstreamResponse.headers));
+          pipeline(upstreamResponse, createGzip(), clientResponse, () => {}); // a visitor who leaves early is not an error
+          return;
+        }
         clientResponse.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.headers);
         upstreamResponse.pipe(clientResponse);
       },

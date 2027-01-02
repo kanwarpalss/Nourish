@@ -47,3 +47,6 @@ next-env.d.ts
 
 # release snapshots (contain the gitignored cardIQ import — never commit)
 /releases
+
+# chat workspaces the Claude app makes
+/.claude/worktrees/

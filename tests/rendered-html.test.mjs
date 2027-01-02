@@ -57,13 +57,20 @@ test("server-renders the Nourish design-review prototype", async () => {
   assertPrototypeShell(await response.text());
 });
 
+/** The screen's whole source: page.tsx and the view files it is made of. */
+async function readScreens() {
+  const names = ["page", "food-view", "food-editors", "track-views", "plan-views", "food-logger"];
+  const files = await Promise.all(names.map((name) => readFile(new URL(`../app/${name}.tsx`, import.meta.url), "utf8")));
+  return files.join("\n");
+}
+
 test("prototype test detects a missing critical product area", () => {
   const broken = '<title>Nourish — Plan well. Track gently.</title><main aria-label="Main sections">PLAN</main>';
   assert.throws(() => assertPrototypeShell(broken), /TRACK/);
 });
 
 test("a failed diary push remains dirty and has an automatic retry path", async () => {
-  const page = await readFile(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const page = await readScreens();
 
   assert.doesNotMatch(
     page,
@@ -81,7 +88,7 @@ test("a failed diary push remains dirty and has an automatic retry path", async 
 
 test("keeps the prototype complete, responsive, and free of starter residue", async () => {
   const [page, css, layout, packageJson, spec, nutrition, sources, state, sync] = await Promise.all([
-    readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
+    readScreens(),
     readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
     readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
     readFile(new URL("../package.json", import.meta.url), "utf8"),
